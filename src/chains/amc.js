@@ -119,4 +119,22 @@ async function price(w, theatre, st) {
   };
 }
 
-module.exports = { resolve, showtimes, price, startUrl: 'https://www.amctheatres.com/' };
+// Looks one showtime up again on the theater page, for a saved showtime. AMC
+// marks each showtime "Sellable" or sold out but gives no seat count here.
+async function findShowtime(w, ref) {
+  const day = ref.local.slice(0, 10);
+  const prev = new Date(`${day}T12:00:00Z`);
+  prev.setUTCDate(prev.getUTCDate() - 1);
+  for (const date of [day, prev.toISOString().slice(0, 10)]) {
+    const html = await w.text(`/movie-theatres/${ref.market}/${ref.slug}/showtimes?date=${date}`);
+    const s = parseTheatrePage(html).find(x => String(x.id) === String(ref.showtimeId));
+    if (s) return { status: s.status, soldOut: /sold/i.test(s.status) };
+  }
+  return null;
+}
+
+function buyUrl(_theatre, st) {
+  return `https://www.amctheatres.com/showtimes/${st.id}`;
+}
+
+module.exports = { resolve, showtimes, price, findShowtime, buyUrl, startUrl: 'https://www.amctheatres.com/' };

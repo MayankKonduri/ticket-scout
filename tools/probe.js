@@ -13,7 +13,8 @@ const fetchPath = opt.path;
 const block = opt.block ? 'block' : '';
 
 app.whenReady().then(async () => {
-  const ses = session.fromPartition(`probe-${Date.now()}`);
+  // --app uses the app's own saved session instead of a clean one.
+  const ses = session.fromPartition(opt.app ? 'persist:ticket-scout-sites' : `probe-${Date.now()}`);
   ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|ticket-scout|Ticket ?Scout)\/\S+/gi, ''));
   const seen = new Set();
   ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (d, cb) => {

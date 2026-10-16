@@ -157,8 +157,27 @@ class SiteWorker {
   // Retries rate limits (429), server errors and network failures with growing
   // pauses. Cinemark sometimes answers a rate limit with 404, so retry404 is on
   // for those pages.
+  // Clears this site's cookies and opens it again. Cinemark can keep refusing a
+  // session it has marked as too busy (HTTP 404 or 429) long after the pace drops,
+  // while a clean session works at once.
+  async resetSite() {
+    const ses = workerSession();
+    const base = new URL(this.origin).hostname.split('.').slice(-2).join('.');
+    const cookies = await ses.cookies.get({ domain: base });
+    await Promise.all(cookies.map(c => ses.cookies.remove(`https://${c.domain.replace(/^\./, '')}${c.path || '/'}`, c.name).catch(() => {})));
+    await ses.clearStorageData({ origin: this.origin, storages: ['localstorage', 'cachestorage', 'serviceworkers'] }).catch(() => {});
+    if (this.win) {
+      await this._load(this.startUrl);
+      await this._passChallenge();
+    }
+  }
+
   async text(url, { retries = 3, retry404 = false } = {}) {
+    // After a site has refused pages of this kind several times in a row, ask it
+    // again only after a pause, so the search moves on instead of waiting minutes.
+    if (retry404 && Date.now() < (this.cooldownUntil || 0)) throw new HttpError(429, url);
     let lastStatus = 0;
+    let reset = false;
     for (let attempt = 0; attempt <= retries; attempt++) {
       const res = await this._schedule(() => this._fetchOnce(url));
       lastStatus = res.status;
@@ -172,15 +191,49 @@ class SiteWorker {
       const retryable = res.status === 0 || res.status === 429 || res.status >= 500 || res.status === 403
         || (retry404 && res.status === 404);
       if (!retryable || attempt === retries) break;
-      const pause = res.status === 429 || res.status === 404 ? 12000 * (attempt + 1) : 3000 * (attempt + 1);
+      if (!reset && attempt >= 1 && [403, 404, 429].includes(res.status)) {
+        reset = true;
+        this.onLog(`${this.name}: still refused, starting a fresh session`);
+        await sleep(3000);
+        await this.resetSite();
+        continue;
+      }
+      const pause = res.status === 429 || res.status === 404 ? 10000 : 3000 * (attempt + 1);
       this.onLog(`${this.name}: busy (HTTP ${res.status}), waiting ${Math.round(pause / 1000)}s`);
       await sleep(pause);
+    }
+    if (retry404 && [404, 429].includes(lastStatus)) {
+      this.cooldownUntil = Date.now() + 5 * 60 * 1000;
+      this.onLog(`${this.name}: keeps refusing; pausing these pages for 5 minutes`);
     }
     throw new HttpError(lastStatus, url);
   }
 
   async json(url, opts) {
     return JSON.parse(await this.text(url, opts));
+  }
+
+  // Opens a page in the hidden tab, as a browser would, and waits until `probe`
+  // (a page expression) gives a value. For numbers a page shows only after its
+  // own scripts run, such as Fandango's "42 out of 45 seats available".
+  async render(url, probe, { timeout = 15000 } = {}) {
+    return this._schedule(async () => {
+      const abs = new URL(url, this.origin).href;
+      const fresh = !this.ready && this.startUrl === abs;
+      await this.ensure();
+      if (!fresh) await this._load(abs);
+      const end = Date.now() + timeout;
+      while (Date.now() < end) {
+        try {
+          const v = await this.win.webContents.executeJavaScript(`(() => { try { return ${probe}; } catch (e) { return null; } })()`, true);
+          if (v != null) return v;
+        } catch {
+          // The page is still loading; try again.
+        }
+        await sleep(500);
+      }
+      return null;
+    });
   }
 
   close() {

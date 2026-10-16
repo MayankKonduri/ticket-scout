@@ -15,7 +15,21 @@ A Windows desktop app that finds the cheapest adult movie tickets near a zip cod
 | Regal | `regmovies.com/api/getShowtimes` | `regmovies.com/api/getTicketsForSession`: price with tax and the tax amount. The app subtracts the tax. Members-only tickets are skipped. |
 | Other chains | Fandango | Fandango seat page. This price includes sales tax and is marked in the results. |
 
-Each site gets one hidden browser tab. Requests wait for each other: Cinemark gets one page every 3 seconds, because it refuses more than about 20 a minute. A search over 6 theaters takes about 2 to 5 minutes.
+If a chain's site refuses a price (Cinemark does this for a while after heavy use), the app uses Fandango's price for that showtime instead. That price includes tax and is marked "from Fandango". The "Open" button still goes to the chain's own site.
+
+## Saved showtimes
+
+Press the bookmark on any showtime to save it. Saved showtimes appear on the home screen and on the Saved screen, with the movie, version, theater, address, time, ticket type and price.
+
+- When the app opens, and every 30 minutes while it is open, each saved showtime is checked again on the chain's site:
+  - Cinemark: the schedule and seat-map page give the seats left and the price.
+  - AMC: the theater page says if the showtime is still listed or sold out; the showtime page gives the price; Fandango's seat page gives the seats left.
+  - Regal: the schedule says if the showtime is still on sale; the ticket list gives the price; Fandango's seat page gives the seats left.
+- Each one shows: available (with seats left), almost full, sold out, no longer listed, or no longer on sale. A price change since it was saved is shown too.
+- A showtime is removed automatically once its start time passes.
+- If the window is not in front when a check finds a problem, Windows shows a notification.
+
+Each site gets one hidden browser tab. Requests wait for each other: Cinemark gets one page every 4.5 seconds, because it refuses more than about 20 a minute. After several refusals in a row, the app pauses Cinemark seat pages for 5 minutes. A search over 6 theaters takes about 3 to 6 minutes.
 
 If a site shows a "verify you are human" check that does not clear by itself, the app shows that site's window so you can complete it. The app does not click it.
 
@@ -25,6 +39,7 @@ If a site shows a "verify you are human" check that does not clear by itself, th
 npm install
 npm start                      # run from source
 npm run selftest -- --zip=90045 --movie="Jailer 2" --lang=Telugu   # one search, printed to the console
+npm run selftest -- --zip=90045 --movie="Jailer 2" --lang=Telugu --recheck   # also checks one showtime per theater again, as saved showtimes are
 npm run icon                   # redraw build/icon.png and build/icon.ico
 npm run pack                   # build dist/Ticket Scout-win32-x64/Ticket Scout.exe
 ```

@@ -74,14 +74,32 @@ async function price(w, theatre, st) {
   if (!adult) return null;
   const withTax = adult.PriceInCents / 100;
   const tax = (adult.TaxInCents || 0) / 100;
-  const slug = `${slugify(st.siteTitle)}-${String(st.hoCode).toLowerCase()}`;
   return {
     beforeTax: Math.round((withTax - tax) * 100) / 100,
     withTax,
     label: adult.Description,
     types: tickets.map(t => ({ name: t.Description, price: Math.round(t.PriceInCents - (t.TaxInCents || 0)) / 100 })),
-    buyUrl: `https://www.regmovies.com/movies/${slug}?site=${theatre.code}&id=${st.id}&date=${mdy(st.date)}`,
+    buyUrl: buyUrl(theatre, st),
   };
 }
 
-module.exports = { resolve, showtimes, price, startUrl: 'https://www.regmovies.com/theatres/regal-gateway-0949' };
+function buyUrl(theatre, st) {
+  const slug = `${slugify(st.siteTitle)}-${String(st.hoCode).toLowerCase()}`;
+  return `https://www.regmovies.com/movies/${slug}?site=${theatre.code}&id=${st.id}&date=${mdy(st.date)}`;
+}
+
+// Looks one performance up again in Regal's schedule, for a saved showtime.
+// Regal gives no seat count here; "StopSales" means it is no longer on sale.
+async function findShowtime(w, ref) {
+  // ignoreCache=true makes Regal ignore the date and answer for today, so it stays false.
+  const data = await w.json(`/api/getShowtimes?theatres=${ref.code}&date=${mdy(ref.date)}&hoCode=&ignoreCache=false&moviesOnly=false`);
+  for (const day of data.shows || []) {
+    for (const film of day.Film || []) {
+      const p = (film.Performances || []).find(x => String(x.PerformanceId) === String(ref.showtimeId));
+      if (p) return { stopSales: !!p.StopSales };
+    }
+  }
+  return null;
+}
+
+module.exports = { resolve, showtimes, price, findShowtime, buyUrl, startUrl: 'https://www.regmovies.com/theatres/regal-gateway-0949' };

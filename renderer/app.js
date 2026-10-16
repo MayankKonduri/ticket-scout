@@ -16,6 +16,9 @@ const state = {
   sort: 'theaters',
   view: 'home',
   run: null,
+  saved: [],
+  savedChecking: new Set(),
+  savedCheckedAt: null,
 };
 
 /* ---------- small helpers ---------- */
@@ -48,6 +51,10 @@ const ICON = {
   film: '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zm2 2v2h2V6zm10 0v2h2V6zM6 10v4h2v-4zm10 0v4h2v-4zM6 16v2h2v-2zm10 0v2h2v-2zM10 6v12h4V6z"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><path d="M8 3h11v13h-2V5H8zM5 7h10v14H5zm2 2v10h6V9z"/></svg>',
+  bookmark: '<svg viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1zm1 2v12.6l5-2.9 5 2.9V5z"/></svg>',
+  bookmarked: '<svg viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7zm4 2v8h2v-8zm4 0v8h2v-8z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm1 3v5.4l3.6 2.1-1 1.7L11 13.6V7z"/></svg>',
 };
 const icon = (name, cls) => h('span', { class: cls || 'ic', html: ICON[name], style: 'display:inline-flex' });
 
@@ -73,10 +80,21 @@ function chainTag(site) {
   const s = CHAIN_STYLE[site] || CHAIN_STYLE.Fandango;
   return h('span', { class: 'chain-tag', style: `background:${s.bg};${s.border ? `box-shadow:inset 0 0 0 1px ${s.border}` : ''}` }, s.text);
 }
+// Where a price came from. Fallback prices are labeled "Fandango (incl. tax) · …".
 function siteName(source) {
+  if (/^fandango/i.test(source || '')) return 'Fandango';
   if (/cinemark/i.test(source)) return 'Cinemark.com';
   if (/amc/i.test(source)) return 'AMCTheatres.com';
   if (/regmovies/i.test(source)) return 'RegMovies.com';
+  return 'Fandango';
+}
+
+// Where the "Open" button goes.
+function siteOfUrl(url) {
+  const host = (() => { try { return new URL(url).hostname; } catch { return ''; } })();
+  if (/cinemark/.test(host)) return 'Cinemark.com';
+  if (/amctheatres/.test(host)) return 'AMCTheatres.com';
+  if (/regmovies/.test(host)) return 'RegMovies.com';
   return 'Fandango';
 }
 
@@ -232,6 +250,7 @@ function renderHome() {
       h('h1', {}, 'What are we ', h('em', {}, 'watching'), '?'),
       h('p', {}, `Movies playing near ${state.settings.zip}`, fetched ? ` · listings from Fandango at ${fetched}` : '')),
     h('button', { class: 'btn', onclick: () => loadCatalog(true), disabled: state.catalogLoading }, icon('refresh'), 'Refresh')));
+  wrap.append(h('div', { id: 'stripHost' }, savedStrip()));
 
   const search = h('input', { placeholder: 'Search movies…', value: state.query });
   search.addEventListener('input', () => { state.query = search.value; renderGridOnly(); });
@@ -550,8 +569,10 @@ function resultsPanel(run) {
         sameCount > 0 ? `${sameCount} more showtime${sameCount > 1 ? 's' : ''} at this price. ` : '',
         bestEvening && bestEvening !== best && !isEvening(best) ? `Cheapest at 5 PM or later: ${money(sortPrice(bestEvening))} on ${dayLabel(bestEvening.local)} ${timeLabel(bestEvening.local)} at ${bestEvening.theater}.` : '')),
     h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
-      h('button', { class: 'btn primary', onclick: () => scout.open(best.buyUrl) }, `Open on ${siteName(best.source)}`, icon('external')),
-      h('button', { class: 'btn small ghost', onclick: () => copyRow(best) }, icon('copy'), 'Copy details'))));
+      h('button', { class: 'btn primary', onclick: () => scout.open(best.buyUrl) }, `Open on ${siteOfUrl(best.buyUrl)}`, icon('external')),
+      h('div', { style: 'display:flex;gap:8px' },
+        saveButton(best, true),
+        h('button', { class: 'btn ghost', style: 'flex:1', onclick: () => copyRow(best) }, icon('copy'), 'Copy')))));
 
   const theaterSel = h('select', { class: 'btn small' }, h('option', { value: 'all' }, 'All theaters'),
     run.order.map(k => h('option', { value: k }, run.theaters.get(k).name)));
@@ -576,11 +597,12 @@ function resultsPanel(run) {
           h('small', {}, r.beforeTax != null ? (r.withTax != null ? `${money(r.withTax)} w/ tax` : 'before tax') : 'incl. tax')),
         h('div', { class: 'when' }, h('b', {}, dayLabel(r.local)), h('span', {}, timeLabel(r.local))),
         h('div', { class: 'where' }, h('b', { title: r.address || '' }, r.theater),
-          h('span', {}, `${r.distance != null ? `${Number(r.distance).toFixed(1)} mi · ` : ''}${siteName(r.source)}${r.seatsLeft != null ? ` · ${r.seatsLeft} seats left` : ''}${r.soldOut ? ' · sold out' : ''}`)),
+          h('span', {}, `${r.distance != null ? `${Number(r.distance).toFixed(1)} mi · ` : ''}price from ${siteName(r.source)}${r.seatsLeft != null ? ` · ${r.seatsLeft} seats left` : ''}${r.soldOut ? ' · sold out' : ''}`)),
         h('div', { class: 'kind' },
           h('span', { class: `ticket-type ${isDeal(r.label) ? 'deal' : ''}` }, r.label),
           h('span', { class: 'fmt-tag' }, r.formatLabel || r.format)),
         h('div', { style: 'display:flex;gap:6px' },
+          saveButton(r),
           h('button', { class: 'btn small ghost', title: 'Copy details', onclick: () => copyRow(r), html: ICON.copy, style: 'width:34px;padding:0;justify-content:center' }),
           h('button', { class: 'btn small open-btn', onclick: () => scout.open(r.buyUrl) }, 'Open', icon('external')))));
     }
@@ -599,8 +621,12 @@ function resultsPanel(run) {
       days.append(h('div', { class: 'day' },
         h('h4', {}, dayLabel(`${d}T12:00`, true)),
         h('div', { class: 'dsub' }, `From ${money(dayMin)} · ${list.length} showtime${list.length > 1 ? 's' : ''}`),
-        list.map(r => h('div', { class: `slot ${sortPrice(r) === dayMin ? 'min' : ''}`, title: `${r.label} · open on ${siteName(r.source)}`, onclick: () => scout.open(r.buyUrl) },
-          h('span', { class: 't' }, timeLabel(r.local)),
+        list.map(r => h('div', { class: `slot ${sortPrice(r) === dayMin ? 'min' : ''}`, title: `${r.label} · open on ${siteOfUrl(r.buyUrl)}`, onclick: () => scout.open(r.buyUrl) },
+          h('span', { class: 't' }, timeLabel(r.local),
+            h('button', {
+              class: `slot-save ${isSaved(r.id) ? 'on' : ''}`, title: isSaved(r.id) ? 'Remove from Saved' : 'Save this showtime',
+              html: isSaved(r.id) ? ICON.bookmarked : ICON.bookmark, onclick: e => { e.stopPropagation(); toggleSave(r); },
+            })),
           h('span', { class: 'sp' }, money(sortPrice(r))),
           h('span', { class: 'w' }, `${r.theater.replace(/\s+and XD$/i, '')} · ${r.label}`)))));
     }
@@ -612,10 +638,265 @@ function resultsPanel(run) {
   wrap.append(h('div', { class: 'footnote' },
     h('div', {}, 'Prices are the adult ticket price each theater\'s own website gives for that showtime, before sales tax and online fees, with no membership or rewards discounts. "Open" goes straight to that showtime on the theater\'s site.'),
     usesRegal ? h('div', {}, 'Regal reports its prices with tax included; the price shown here subtracts the tax Regal reports.') : null,
-    usesFandango ? h('div', { class: 'warn-line' }, 'Some theaters are not Cinemark, AMC or Regal, so their prices come from Fandango and include sales tax.') : null,
+    usesFandango ? h('div', { class: 'warn-line' }, 'Prices marked "from Fandango" include sales tax. They are used when a theater is not Cinemark, AMC or Regal, or when the theater\'s site was too busy to answer. "Open" still goes to the theater\'s own site where it can.') : null,
     run.warnings.length ? h('div', { class: 'warn-line' }, `${run.warnings.length} step${run.warnings.length > 1 ? 's' : ''} had trouble: ${run.warnings.slice(-3).join(' · ')}`) : null));
   return wrap;
 }
+
+/* ---------- saved showtimes ---------- */
+
+const isSaved = id => state.saved.some(x => x.id === id);
+
+function seatStatus(left, total) {
+  if (left === 0) return 'soldout';
+  if (left == null) return 'listed';
+  return left <= Math.max(5, Math.ceil((total || 0) * 0.1)) ? 'few' : 'available';
+}
+
+function updateSavedPill() {
+  document.getElementById('savedCount').textContent = state.saved.length;
+  document.getElementById('savedPill').classList.toggle('has', state.saved.length > 0);
+  const bad = state.saved.some(x => x.check && ['soldout', 'gone', 'closed'].includes(x.check.status));
+  document.getElementById('savedPill').classList.toggle('alert', bad);
+}
+
+async function toggleSave(row) {
+  if (isSaved(row.id)) {
+    state.saved = await scout.removeSaved(row.id);
+    toast('Removed from Saved.');
+  } else {
+    const run = state.run;
+    const item = {
+      ...row,
+      movie: { id: run.movie.id, title: run.movie.title, poster: run.movie.poster, rating: run.movie.rating, runtime: run.movie.runtime },
+      variant: { lang: run.variant.lang, format: run.variant.format },
+      zip: run.zip,
+      check: {
+        checkedAt: Date.now(),
+        status: row.soldOut ? 'soldout' : seatStatus(row.seatsLeft, row.seatsTotal),
+        seatsLeft: row.seatsLeft,
+        seatsTotal: row.seatsTotal,
+        seatsFrom: row.seatsLeft != null ? siteName(row.source) : null,
+        beforeTax: row.beforeTax,
+        withTax: row.withTax,
+        label: row.label,
+        note: '',
+      },
+    };
+    state.saved = await scout.addSaved(item);
+    toast('Saved. Ticket Scout checks it again each time you open the app.');
+  }
+  updateSavedPill();
+  queueRender();
+}
+
+function saveButton(row, big) {
+  const on = isSaved(row.id);
+  return h('button', {
+    class: `btn ${big ? '' : 'small ghost'} save-btn ${on ? 'on' : ''}`,
+    title: on ? 'Remove from Saved' : 'Save this showtime',
+    onclick: e => { e.stopPropagation(); toggleSave(row); },
+    style: big ? '' : 'width:34px;padding:0;justify-content:center',
+  }, icon(on ? 'bookmarked' : 'bookmark'), big ? (on ? 'Saved' : 'Save') : null);
+}
+
+function countdown(utc) {
+  const mins = Math.round((new Date(utc).getTime() - Date.now()) / 60000);
+  if (mins <= 0) return 'starting now';
+  if (mins < 60) return `starts in ${mins} min`;
+  if (mins < 24 * 60) return `starts in ${Math.floor(mins / 60)} h ${mins % 60} min`;
+  const days = Math.round(mins / 1440);
+  return `in ${days} day${days > 1 ? 's' : ''}`;
+}
+
+function ago(ts) {
+  if (!ts) return 'not yet';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  return `${Math.floor(m / 60)} h ago`;
+}
+
+function statusChip(item) {
+  const c = item.check || {};
+  if (state.savedChecking.has(item.id)) {
+    return h('span', { class: 'status-chip checking' }, h('span', { class: 'spinner', style: 'width:12px;height:12px' }), 'Checking the theater\'s site…');
+  }
+  const seats = c.seatsLeft != null
+    ? (c.seatsTotal ? `${c.seatsLeft} of ${c.seatsTotal} seats left` : `${c.seatsLeft} seats left`)
+    : '';
+  const map = {
+    available: ['good', `Available${seats ? ` · ${seats}` : ''}`],
+    few: ['warn', `Almost full · only ${c.seatsLeft} seat${c.seatsLeft === 1 ? '' : 's'} left`],
+    soldout: ['bad', 'Sold out'],
+    gone: ['bad', 'No longer listed — the theater may have cancelled or moved it'],
+    closed: ['bad', 'No longer on sale'],
+    listed: ['muted', 'Still on the schedule · seat count not available'],
+    unknown: ['muted', 'Could not check right now'],
+  };
+  const [cls, text] = map[c.status] || map.unknown;
+  return h('span', { class: `status-chip ${cls}`, title: c.note || '' }, h('i', {}), text);
+}
+
+// The latest check's price when it has one, else the price from when it was saved.
+function savedPrice(item) {
+  const c = item.check || {};
+  const src = c.beforeTax != null || c.withTax != null ? c : item;
+  const before = src.beforeTax != null;
+  const now = before ? src.beforeTax : src.withTax;
+  const was = before ? item.beforeTax : item.withTax;
+  return { now, was, withTax: src.withTax, before, changed: !!c.priceChanged && was != null && now != null };
+}
+
+function savedCard(item) {
+  const p = savedPrice(item);
+  const c = item.check || {};
+  const label = c.label || item.label;
+  const dead = ['soldout', 'gone', 'closed'].includes(c.status);
+  return h('div', { class: `saved-card ${dead ? 'dead' : ''}` },
+    h('div', { class: 'sc-poster' }, posterEl(item.movie, 'poster mini')),
+    h('div', { class: 'sc-main' },
+      h('div', { class: 'sc-title' }, cleanTitle(item.movie.title),
+        h('span', { class: 'pill' }, h('i', { style: `background:${langColor(item.lang || item.variant.lang)}` }), item.lang || item.variant.lang),
+        h('span', { class: 'fmt-tag' }, item.formatLabel || item.format)),
+      h('div', { class: 'sc-when' }, icon('clock', 'ic-sm'), `${dayLabel(item.local, true)} · ${timeLabel(item.local)}`,
+        h('span', { class: 'sc-count' }, countdown(item.utc))),
+      h('div', { class: 'sc-where' }, h('b', {}, item.theater),
+        item.distance != null ? ` · ${Number(item.distance).toFixed(1)} mi` : '', item.zip ? ` from ${item.zip}` : ''),
+      item.address ? h('div', { class: 'sc-addr' }, item.address) : null,
+      h('div', { class: 'sc-status' }, statusChip(item),
+        h('span', { class: 'sc-checked' }, `Checked ${ago(c.checkedAt)}${c.seatsFrom ? ` · seats from ${c.seatsFrom}` : ''}`))),
+    h('div', { class: 'sc-price' },
+      h('div', { class: 'big' }, money(p.now)),
+      h('div', { class: 'small' }, p.before ? (p.withTax != null ? `${money(p.withTax)} with tax` : 'before tax') : 'includes tax'),
+      label ? h('span', { class: `ticket-type ${isDeal(label) ? 'deal' : ''}` }, label) : null,
+      p.changed ? h('div', { class: 'changed' }, `was ${money(p.was)} when saved`) : null),
+    h('div', { class: 'sc-actions' },
+      h('button', { class: 'btn small primary', onclick: () => scout.open(item.buyUrl), disabled: c.status === 'gone' }, `Open on ${siteOfUrl(item.buyUrl).replace(/(Theatres)?\.com$/, '').replace('RegMovies', 'Regal')}`, icon('external')),
+      h('div', { style: 'display:flex;gap:6px' },
+        h('button', { class: 'btn small ghost', title: 'Copy details', onclick: () => copyItem(item), html: ICON.copy, style: 'flex:1;justify-content:center' }),
+        h('button', { class: 'btn small ghost danger', title: 'Remove', onclick: async () => { state.saved = await scout.removeSaved(item.id); updateSavedPill(); render(); }, html: ICON.trash, style: 'flex:1;justify-content:center' }))));
+}
+
+function copyItem(item) {
+  const p = savedPrice(item);
+  const text = `${cleanTitle(item.movie.title)} (${item.lang || item.variant.lang}, ${item.formatLabel || item.format}) — ${dayLabel(item.local, true)} at ${timeLabel(item.local)} — ${item.theater}${item.address ? `, ${item.address}` : ''} — ${money(p.now)} ${p.before ? 'before tax' : 'incl. tax'} — ${item.buyUrl}`;
+  navigator.clipboard.writeText(text).then(() => toast('Copied the showtime details.'), () => toast('Could not copy.'));
+}
+
+function renderSaved() {
+  const wrap = h('div', { class: 'wrap' });
+  const busy = state.savedChecking.size > 0;
+  wrap.append(h('div', { class: 'sr-head' },
+    h('button', { class: 'btn ghost small', onclick: () => { state.view = state.run ? 'search' : 'home'; render(); } }, icon('back'), state.run ? 'Results' : 'Movies'),
+    h('div', {},
+      h('h1', {}, 'Saved showtimes'),
+      h('div', { class: 'sub' }, state.saved.length
+        ? `Checked ${ago(state.savedCheckedAt)} · checked again each time you open the app and every 30 minutes while it is open · removed once they start`
+        : 'Showtimes you save appear here.')),
+    h('div', { class: 'spacer' }),
+    state.saved.length ? h('button', { class: 'btn', disabled: busy, onclick: () => scout.checkSaved() },
+      busy ? h('span', { class: 'spinner' }) : icon('refresh'), busy ? 'Checking…' : 'Check now') : null));
+
+  if (!state.saved.length) {
+    wrap.append(h('div', { class: 'state' }, h('div', { class: 'big-icon', html: ICON.bookmark }),
+      h('h2', {}, 'Nothing saved yet'),
+      h('p', {}, 'Run a search and press the bookmark next to any showtime to keep it here.')));
+    return wrap;
+  }
+  const byDay = new Map();
+  for (const it of [...state.saved].sort((a, b) => a.utc.localeCompare(b.utc))) {
+    const d = it.local.slice(0, 10);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(it);
+  }
+  for (const [d, list] of byDay) {
+    wrap.append(h('div', { class: 'label' }, dayLabel(`${d}T12:00`, true)));
+    wrap.append(h('div', { class: 'saved-list' }, list.map(savedCard)));
+  }
+  return wrap;
+}
+
+function savedStrip() {
+  if (!state.saved.length) return null;
+  const list = [...state.saved].sort((a, b) => a.utc.localeCompare(b.utc)).slice(0, 4);
+  return h('div', { class: 'strip' },
+    h('div', { class: 'strip-head' },
+      h('div', { class: 'label', style: 'margin:0' }, `Your saved showtimes · ${state.saved.length}`),
+      h('button', { class: 'btn small ghost', onclick: () => { state.view = 'saved'; render(); } }, 'See all', icon('arrow'))),
+    h('div', { class: 'strip-row' }, list.map(it => {
+      const c = it.check || {};
+      const p = savedPrice(it);
+      return h('button', { class: 'mini-card', onclick: () => { state.view = 'saved'; render(); } },
+        posterEl(it.movie, 'poster mini'),
+        h('div', { class: 'mc-main' },
+          h('b', {}, cleanTitle(it.movie.title)),
+          h('span', {}, `${dayLabel(it.local)} · ${timeLabel(it.local)}`),
+          h('span', { class: 'mc-th' }, it.theater),
+          h('span', { class: `mc-status ${c.status || 'unknown'} ${state.savedChecking.has(it.id) ? 'checking' : ''}` },
+            state.savedChecking.has(it.id) ? 'Checking…' : ({ available: 'Available', few: 'Almost full', soldout: 'Sold out', gone: 'Not listed', closed: 'Not on sale', listed: 'Listed' }[c.status] || 'Not checked'))),
+        h('div', { class: 'mc-price' }, money(p.now)));
+    })));
+}
+
+// The Saved screen is redrawn whole; on the home screen only the saved strip is,
+// so the movie search box keeps its text and focus.
+function redrawSaved() {
+  if (state.view === 'saved') render();
+  else if (state.view === 'home') {
+    const host = document.getElementById('stripHost');
+    if (host) {
+      host.innerHTML = '';
+      const s = savedStrip();
+      if (s) host.append(s);
+    }
+  } else if (state.view === 'search') {
+    queueRender();
+  }
+}
+
+async function refreshSaved(announce) {
+  const { items, removed } = await scout.listSaved();
+  state.saved = items;
+  updateSavedPill();
+  if (removed.length && announce !== false) {
+    toast(removed.length === 1
+      ? `Removed a saved showtime that already started: ${cleanTitle(removed[0].movie.title)} at ${removed[0].theater}.`
+      : `Removed ${removed.length} saved showtimes that already started.`, 7000);
+  }
+  if (removed.length) redrawSaved();
+}
+
+let announceCheck = false;
+scout.onSavedChecking(({ ids }) => {
+  ids.forEach(id => state.savedChecking.add(id));
+  redrawSaved();
+});
+scout.onSavedUpdate(({ id, check }) => {
+  const it = state.saved.find(x => x.id === id);
+  if (it) it.check = check;
+  state.savedChecking.delete(id);
+  updateSavedPill();
+  redrawSaved();
+});
+scout.onSavedChecked(({ at }) => {
+  state.savedCheckedAt = at;
+  state.savedChecking.clear();
+  redrawSaved();
+  if (announceCheck) {
+    announceCheck = false;
+    const n = s => state.saved.filter(x => x.check && x.check.status === s).length;
+    const parts = [];
+    if (n('soldout')) parts.push(`${n('soldout')} sold out`);
+    if (n('gone') + n('closed')) parts.push(`${n('gone') + n('closed')} no longer available`);
+    if (n('few')) parts.push(`${n('few')} almost full`);
+    const changed = state.saved.filter(x => x.check && x.check.priceChanged).length;
+    if (changed) parts.push(`${changed} changed price`);
+    if (state.saved.length) {
+      toast(`Checked ${state.saved.length} saved showtime${state.saved.length > 1 ? 's' : ''}: ${parts.length ? parts.join(', ') : 'all still available'}.`, parts.length ? 9000 : 4500);
+    }
+  }
+});
 
 /* ---------- top-level render ---------- */
 
@@ -624,6 +905,8 @@ function render() {
   if (state.view === 'search' && state.run) {
     $app.append(renderSearch());
     renderSearchParts();
+  } else if (state.view === 'saved') {
+    $app.append(renderSaved());
   } else {
     $app.append(renderHome());
   }
@@ -634,6 +917,15 @@ setInterval(() => {
 }, 1000);
 
 document.getElementById('zipPill').addEventListener('click', openZipPopover);
+document.getElementById('savedPill').addEventListener('click', () => { state.view = 'saved'; render(); });
+
+// Passed showtimes leave the list within a minute of their start time, and every
+// saved showtime is checked again every 30 minutes while the app is open.
+setInterval(async () => {
+  await refreshSaved();
+  if (state.view === 'saved') render();
+}, 60 * 1000);
+setInterval(() => scout.checkSaved(), 30 * 60 * 1000);
 scout.onSearchEvent(onSearchEvent);
 scout.onCatalogProgress(p => {
   state.catalogStep = p;
@@ -647,5 +939,10 @@ scout.onNeedsHuman(({ site }) => toast(`${site} wants to confirm you are a perso
 (async () => {
   state.settings = { ...state.settings, ...(await scout.getSettings()) };
   updateZipPill();
+  await refreshSaved();
+  if (state.saved.length) {
+    announceCheck = true;
+    scout.checkSaved();
+  }
   loadCatalog(false);
 })();

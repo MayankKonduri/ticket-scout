@@ -4,6 +4,7 @@ const fs = require('fs');
 const { SiteWorker } = require('./worker');
 const fandango = require('./fandango');
 const { search } = require('./search');
+const { recheck } = require('./saved');
 const { nextDates } = require('./util');
 
 app.setName('Ticket Scout');
@@ -56,8 +57,9 @@ function makeWorkers() {
   return {
     fandango: mk('Fandango', 'https://www.fandango.com/', 350),
     tickets: mk('Fandango tickets', 'https://tickets.fandango.com/mobileexpress/seatselection', 900),
-    // Cinemark answers "too many requests" above roughly 20 pages a minute.
-    cinemark: mk('Cinemark', 'https://www.cinemark.com/', 3000),
+    // Cinemark answers "too many requests" above roughly 20 pages a minute, and
+    // refuses this browser for a while after heavy use.
+    cinemark: mk('Cinemark', 'https://www.cinemark.com/', 4500),
     amc: mk('AMC', 'https://www.amctheatres.com/', 900),
     regal: mk('Regal', 'https://www.regmovies.com/theatres/regal-gateway-0949', 500),
   };
@@ -120,6 +122,95 @@ function openExternal(url) {
     // Ignore anything that is not a valid web address.
   }
 }
+
+/* ---------- saved showtimes ---------- */
+
+// Removes saved showtimes whose start time has passed. Returns what was removed.
+function pruneSaved() {
+  const s = readStore();
+  const now = Date.now();
+  const all = s.saved || [];
+  const keep = all.filter(x => new Date(x.utc).getTime() > now);
+  const removed = all.filter(x => !keep.includes(x));
+  if (removed.length) {
+    s.saved = keep;
+    writeStore(s);
+  }
+  return { items: keep, removed };
+}
+
+function updateSaved(id, patch) {
+  const s = readStore();
+  const item = (s.saved || []).find(x => x.id === id);
+  if (!item) return null;
+  Object.assign(item, patch);
+  writeStore(s);
+  return item;
+}
+
+let checking = null;
+
+// Checks every saved showtime again, one chain site at a time per chain, and
+// sends each answer to the window as it arrives.
+async function checkSaved(ids) {
+  if (checking) return checking;
+  checking = (async () => {
+    const { items } = pruneSaved();
+    const todo = items.filter(x => !ids || ids.includes(x.id));
+    send('saved:checking', { ids: todo.map(x => x.id) });
+    const byChain = new Map();
+    for (const it of todo) {
+      const k = (it.ref && it.ref.chain) || 'fandango';
+      if (!byChain.has(k)) byChain.set(k, []);
+      byChain.get(k).push(it);
+    }
+    const problems = [];
+    await Promise.all([...byChain.values()].map(async list => {
+      for (const it of list) {
+        const check = await recheck(workers, it);
+        const prev = it.check || {};
+        // Compare like with like: a before-tax price only with a before-tax price.
+        const both = (a, b) => a != null && b != null;
+        check.priceChanged = both(check.beforeTax, it.beforeTax)
+          ? Math.abs(check.beforeTax - it.beforeTax) > 0.004
+          : both(check.withTax, it.withTax) && Math.abs(check.withTax - it.withTax) > 0.009;
+        const updated = updateSaved(it.id, { check });
+        if (updated) send('saved:update', { id: it.id, check });
+        if (['soldout', 'gone', 'closed'].includes(check.status) && prev.status !== check.status) problems.push({ it, check });
+        else if (check.status === 'few' && prev.status !== 'few') problems.push({ it, check });
+      }
+    }));
+    if (problems.length && mainWin && !mainWin.isFocused() && Notification.isSupported()) {
+      const words = { soldout: 'is sold out', gone: 'is no longer listed', closed: 'is no longer on sale', few: 'is almost full' };
+      const first = problems[0];
+      new Notification({
+        title: 'Ticket Scout · saved showtimes',
+        body: `${first.it.movie.title.replace(/\s*\(\d{4}\)$/, '')} at ${first.it.theater} ${words[first.check.status]}`
+          + (problems.length > 1 ? ` (+${problems.length - 1} more)` : ''),
+        icon: path.join(__dirname, '..', 'build', 'icon.png'),
+      }).show();
+    }
+    send('saved:checked', { at: Date.now() });
+  })().finally(() => { checking = null; });
+  return checking;
+}
+
+ipcMain.handle('saved:list', () => pruneSaved());
+ipcMain.handle('saved:add', (_e, item) => {
+  const s = readStore();
+  s.saved = (s.saved || []).filter(x => x.id !== item.id);
+  s.saved.push({ ...item, savedAt: Date.now() });
+  s.saved.sort((a, b) => String(a.utc).localeCompare(String(b.utc)));
+  writeStore(s);
+  return s.saved;
+});
+ipcMain.handle('saved:remove', (_e, id) => {
+  const s = readStore();
+  s.saved = (s.saved || []).filter(x => x.id !== id);
+  writeStore(s);
+  return s.saved;
+});
+ipcMain.handle('saved:check', (_e, ids) => checkSaved(ids));
 
 ipcMain.handle('settings:get', () => readStore().settings || {});
 ipcMain.handle('settings:set', (_e, patch) => {
@@ -199,6 +290,17 @@ async function selftest() {
     console.log(`  $${r.beforeTax ?? '-'} (tax incl. $${r.withTax ?? '-'}) ${r.label} | ${r.local.replace('T', ' ').slice(0, 16)} | ${r.theater} | ${r.lang}/${r.format} | ${r.source}`);
   }
   fs.writeFileSync(path.join(process.cwd(), 'selftest-result.json'), JSON.stringify({ movie: movie.title, variant, rows }, null, 2));
+
+  // --recheck: checks the cheapest showtime of each theater again, the way a
+  // saved showtime is checked when the app opens.
+  if (args.recheck) {
+    const seen = new Set();
+    const pick = rows.filter(r => !seen.has(r.theater) && seen.add(r.theater));
+    for (const r of pick) {
+      const c = await recheck(workers, { ...r, movie });
+      console.log(`[recheck] ${r.theater} ${r.local.slice(0, 16)} -> ${c.status} | seats ${c.seatsLeft ?? '-'}/${c.seatsTotal ?? '-'} (${c.seatsFrom || 'n/a'}) | $${c.beforeTax ?? '-'} ${c.label || ''} ${c.note}`);
+    }
+  }
 }
 
 // A second click on the desktop icon brings the open window forward instead of

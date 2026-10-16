@@ -105,14 +105,39 @@ async function price(w, theater, st) {
     if (!header) return null;
     adult = { name: 'Adult', price: Number(header[1]), taxRate: 0 };
   }
+  const seats = html.match(/var seatsAvailable\s*=\s*(\d+)/);
   return {
     beforeTax: adult.price,
     withTax: adult.taxRate ? round2(adult.price * (1 + adult.taxRate / 100)) : null,
     taxRate: adult.taxRate || null,
     label: adult.name.replace(/^Adult:\s*/i, ''),
     types,
+    seatsLeft: seats ? Number(seats[1]) : null,
     buyUrl: `https://www.cinemark.com${path}`,
   };
 }
 
-module.exports = { resolve, showtimes, price, startUrl: 'https://www.cinemark.com/' };
+// Looks one showtime up again in Cinemark's schedule, for a saved showtime.
+// Shows after midnight can sit under the previous day, so both days are read.
+async function findShowtime(w, ref) {
+  const tz = encodeURIComponent(ref.timeZone);
+  const day = ref.local.slice(0, 10);
+  const prev = new Date(`${day}T12:00:00Z`);
+  prev.setUTCDate(prev.getUTCDate() - 1);
+  for (const date of [day, prev.toISOString().slice(0, 10)]) {
+    const movies = await w.json(`/papi/theaters/${ref.theaterId}/showtimes?date=${date}&timeZone=${tz}&movieIds=${ref.movieId}`);
+    for (const m of movies) {
+      for (const pt of m.showtimesByPrintType || []) {
+        const s = (pt.showtimes || []).find(x => String(x.id) === String(ref.showtimeId));
+        if (s) return { seatsLeft: s.seatsAvailable, seatsTotal: s.totalSeats, status: s.status };
+      }
+    }
+  }
+  return null;
+}
+
+function buyUrl(theater, st) {
+  return `https://www.cinemark.com${seatMapUrl(theater, st)}`;
+}
+
+module.exports = { resolve, showtimes, price, findShowtime, buyUrl, startUrl: 'https://www.cinemark.com/' };

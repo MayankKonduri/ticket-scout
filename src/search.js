@@ -19,6 +19,28 @@ function chainOf(t) {
   return null;
 }
 
+// What a saved showtime needs to be looked up again on the chain's site later.
+function refFor(chainKey, th, st) {
+  if (chainKey === 'cinemark') {
+    return { chain: 'cinemark', theaterId: th.id, timeZone: th.timeZone, movieId: st.movieId, showtimeId: st.id, linkedId: st.linkedId, local: st.local };
+  }
+  if (chainKey === 'amc') {
+    return { chain: 'amc', market: th.market, slug: th.slug, timeZone: th.timeZone, showtimeId: st.id, siteTitle: st.siteTitle, local: st.local };
+  }
+  if (chainKey === 'regal') {
+    return { chain: 'regal', code: th.code, timeZone: th.timeZone, showtimeId: st.id, hoCode: st.hoCode, siteTitle: st.siteTitle, date: st.date, local: st.local };
+  }
+  return { chain: 'fandango', local: st.local };
+}
+
+// The same showtime on Fandango, matched by start time. Fandango's seat page is
+// where AMC and Regal seat counts can be read.
+function fandangoUrlFor(t, utc) {
+  const at = new Date(utc).getTime();
+  const hit = t.shows.find(s => Math.abs(new Date(s.utc).getTime() - at) < 90000);
+  return hit ? hit.jumpUrl : null;
+}
+
 function wantedShow(st, variant) {
   if (st.lang && st.lang !== variant.lang) return false;
   if (st.format && variant.format !== st.format) return false;
@@ -90,12 +112,15 @@ async function search(opts, workers, emit) {
   }
 
   let rows = 0;
-  const pushRow = (t, st, p, source) => {
+  const pushRow = (t, st, p, source, ref) => {
     rows++;
     emit({
       type: 'result',
       row: {
         id: `${t.key}:${st.id || st.utc}`,
+        ref,
+        fandangoUrl: st.jumpUrl || fandangoUrlFor(t, st.utc),
+        chainSite: t.chainKey ? CHAINS[t.chainKey].site : 'Fandango',
         theater: t.name,
         theaterKey: t.key,
         distance: t.distance,
@@ -113,7 +138,7 @@ async function search(opts, workers, emit) {
         types: p.types || [],
         buyUrl: p.buyUrl || st.jumpUrl,
         source,
-        seatsLeft: st.seatsLeft ?? null,
+        seatsLeft: p.seatsLeft ?? st.seatsLeft ?? null,
         seatsTotal: st.seatsTotal ?? null,
         soldOut: !!st.soldOut,
       },
@@ -131,8 +156,8 @@ async function search(opts, workers, emit) {
         const p = await fandango.fandangoPrice(workers.tickets, s.jumpUrl);
         if (p) {
           n++;
-          pushRow(t, { utc: s.utc, local: s.local.slice(0, 19), id: s.utc, jumpUrl: s.jumpUrl, soldOut: s.soldOut },
-            { ...p, buyUrl: s.jumpUrl }, 'Fandango (incl. tax)');
+          const st = { utc: s.utc, local: s.local.slice(0, 19), id: s.utc, jumpUrl: s.jumpUrl, soldOut: s.soldOut };
+          pushRow(t, st, { ...p, buyUrl: s.jumpUrl }, 'Fandango (incl. tax)', refFor(null, null, st));
         }
       } catch (err) {
         emit({ type: 'log', level: 'warn', text: `${t.name}: Fandango price failed (${err.message})` });
@@ -174,6 +199,7 @@ async function search(opts, workers, emit) {
     emit({ type: 'theater', key: t.key, status: 'pricing', note: `Pricing ${shows.length} showtimes on ${chain.site}` });
     bump(0, shows.length);
     let priced = 0;
+    let fallbacks = 0;
     for (const st of shows) {
       if (cancelled()) return;
       try {
@@ -182,16 +208,38 @@ async function search(opts, workers, emit) {
           const merged = { ...st, lang: st.lang || p.lang, format: st.format || p.format, formatLabel: st.formatLabel || p.formatLabel };
           if (wantedShow(merged, variant)) {
             priced++;
-            pushRow(t, merged, p, chain.site);
+            pushRow(t, merged, p, chain.site, refFor(t.chainKey, siteTheater, st));
           }
         }
       } catch (err) {
-        emit({ type: 'log', level: 'warn', text: `${t.name} ${st.local.slice(5, 16).replace('T', ' ')}: price not available (${err.message})` });
+        // The chain's site would not give this price (it may be refusing for a
+        // while). Fandango's price for the same showtime, which includes tax, is
+        // better than a gap; the row says where it came from. Fandango's list holds
+        // only the chosen version, so a match by start time is the right language.
+        const furl = fandangoUrlFor(t, st.utc);
+        let fp = null;
+        if (furl) {
+          workers.tickets.startAt(furl);
+          fp = await fandango.fandangoPrice(workers.tickets, furl).catch(() => null);
+        }
+        if (fp) {
+          priced++;
+          fallbacks++;
+          pushRow(t, { ...st, jumpUrl: furl }, { ...fp, buyUrl: chain.mod.buyUrl(siteTheater, st) },
+            `Fandango (incl. tax) · ${chain.site} busy`, refFor(t.chainKey, siteTheater, st));
+        } else {
+          emit({ type: 'log', level: 'warn', text: `${t.name} ${st.local.slice(5, 16).replace('T', ' ')}: price not available (${err.message})` });
+        }
       }
       bump(1);
       emit({ type: 'theater', key: t.key, status: 'pricing', note: `Priced ${priced} of ${shows.length} on ${chain.site}` });
     }
-    emit({ type: 'theater', key: t.key, status: 'done', note: `${priced} showtimes priced on ${chain.site}` });
+    emit({
+      type: 'theater', key: t.key, status: 'done',
+      note: fallbacks
+        ? `${priced - fallbacks} priced on ${chain.site}, ${fallbacks} from Fandango (site busy)`
+        : `${priced} showtimes priced on ${chain.site}`,
+    });
   }
 
   await Promise.all([...groups.entries()].map(async ([g, list]) => {
