@@ -1,0 +1,212 @@
+const fandango = require('./fandango');
+const cinemark = require('./chains/cinemark');
+const amc = require('./chains/amc');
+const regal = require('./chains/regal');
+const { nextDates, round2 } = require('./util');
+
+const CHAINS = {
+  cinemark: { mod: cinemark, site: 'Cinemark.com', worker: 'cinemark' },
+  amc: { mod: amc, site: 'AMCTheatres.com', worker: 'amc' },
+  regal: { mod: regal, site: 'RegMovies.com', worker: 'regal' },
+};
+
+function chainOf(t) {
+  const code = String(t.chain || '').toUpperCase();
+  const name = String(t.name || '');
+  if (code === 'AMC' || /^amc\b/i.test(name)) return 'amc';
+  if (code === 'CNMK' || /^(cinemark|tinseltown|cin[eé]arts|century)\b/i.test(name)) return 'cinemark';
+  if (code === 'REGL' || code === 'RGL' || /^(regal|edwards|ua)\b/i.test(name)) return 'regal';
+  return null;
+}
+
+function wantedShow(st, variant) {
+  if (st.lang && st.lang !== variant.lang) return false;
+  if (st.format && variant.format !== st.format) return false;
+  return true;
+}
+
+// Finds the cheapest adult tickets for one version of a movie at the theaters
+// closest to a zip code, over the next `days` days. Theaters come from Fandango;
+// showtimes and prices come from each theater chain's own website.
+async function search(opts, workers, emit) {
+  const { movie, variant, zip, days = 7, maxTheaters = 6 } = opts;
+  const dates = nextDates(days);
+  const now = Date.now();
+  const cancelled = () => opts.signal && opts.signal.cancelled;
+  let done = 0;
+  let total = 0;
+  const bump = (d = 0, t = 0) => {
+    done += d;
+    total += t;
+    emit({ type: 'progress', done, total });
+  };
+
+  emit({ type: 'phase', phase: 'discover', text: `Looking up theaters near ${zip} on Fandango` });
+  const byTheater = new Map();
+  for (let i = 0; i < dates.length; i++) {
+    if (cancelled()) return;
+    emit({ type: 'discover', index: i, count: dates.length, date: dates[i] });
+    let list = [];
+    try {
+      list = await fandango.theatersFor(workers.fandango, movie.id, dates[i], zip, variant.key);
+    } catch (err) {
+      emit({ type: 'log', level: 'warn', text: `Fandango did not answer for ${dates[i]} (${err.message})` });
+    }
+    for (const t of list) {
+      const cur = byTheater.get(t.fid) || { ...t, shows: [] };
+      cur.shows.push(...t.shows.filter(s => new Date(s.utc).getTime() > now));
+      byTheater.set(t.fid, cur);
+    }
+  }
+
+  const chosen = [...byTheater.values()]
+    .filter(t => t.shows.length)
+    .sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99))
+    .slice(0, maxTheaters)
+    .map(t => ({ ...t, key: t.fid, chainKey: chainOf(t) }));
+
+  if (!chosen.length) {
+    emit({ type: 'done', rows: 0, message: `No theater near ${zip} shows ${movie.title} (${variant.lang}, ${variant.format}) in the next ${days} days.` });
+    return;
+  }
+
+  emit({
+    type: 'theaters',
+    theaters: chosen.map(t => ({
+      key: t.key, name: t.name, distance: t.distance, address: t.address,
+      chain: t.chainKey ? CHAINS[t.chainKey].site : 'Fandango',
+      fandangoShows: t.shows.length,
+    })),
+  });
+  emit({ type: 'phase', phase: 'price', text: 'Reading showtimes and prices on each theater\'s website' });
+
+  // Theaters of the same chain share one browser tab and its pace, so each chain
+  // works through its theaters in turn while the chains run side by side.
+  const groups = new Map();
+  for (const t of chosen) {
+    const g = t.chainKey || 'fandango';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(t);
+  }
+
+  let rows = 0;
+  const pushRow = (t, st, p, source) => {
+    rows++;
+    emit({
+      type: 'result',
+      row: {
+        id: `${t.key}:${st.id || st.utc}`,
+        theater: t.name,
+        theaterKey: t.key,
+        distance: t.distance,
+        address: t.address,
+        utc: st.utc,
+        local: st.local,
+        lang: st.lang || variant.lang,
+        format: st.format || variant.format,
+        formatLabel: st.formatLabel || p.formatLabel || st.format || variant.format,
+        beforeTax: p.beforeTax,
+        withTax: p.withTax,
+        taxNote: p.beforeTax == null ? 'Includes tax' : null,
+        fee: p.fee ?? null,
+        label: p.label,
+        types: p.types || [],
+        buyUrl: p.buyUrl || st.jumpUrl,
+        source,
+        seatsLeft: st.seatsLeft ?? null,
+        seatsTotal: st.seatsTotal ?? null,
+        soldOut: !!st.soldOut,
+      },
+    });
+  };
+
+  async function viaFandango(t, reason) {
+    emit({ type: 'theater', key: t.key, status: 'pricing', note: reason || 'Using Fandango prices' });
+    bump(0, t.shows.length);
+    if (t.shows[0]) workers.tickets.startAt(t.shows[0].jumpUrl);
+    let n = 0;
+    for (const s of t.shows) {
+      if (cancelled()) return;
+      try {
+        const p = await fandango.fandangoPrice(workers.tickets, s.jumpUrl);
+        if (p) {
+          n++;
+          pushRow(t, { utc: s.utc, local: s.local.slice(0, 19), id: s.utc, jumpUrl: s.jumpUrl, soldOut: s.soldOut },
+            { ...p, buyUrl: s.jumpUrl }, 'Fandango (incl. tax)');
+        }
+      } catch (err) {
+        emit({ type: 'log', level: 'warn', text: `${t.name}: Fandango price failed (${err.message})` });
+      }
+      bump(1);
+    }
+    emit({ type: 'theater', key: t.key, status: 'done', note: `${n} showtimes · Fandango prices` });
+  }
+
+  async function viaSite(t) {
+    const chain = CHAINS[t.chainKey];
+    const w = workers[chain.worker];
+    emit({ type: 'theater', key: t.key, status: 'matching', note: `Finding it on ${chain.site}` });
+    let siteTheater;
+    try {
+      siteTheater = await chain.mod.resolve(w, t, zip);
+    } catch (err) {
+      emit({ type: 'log', level: 'warn', text: `${t.name}: ${chain.site} did not answer (${err.message})` });
+    }
+    if (!siteTheater) return viaFandango(t, `Not found on ${chain.site}, using Fandango`);
+
+    emit({ type: 'theater', key: t.key, status: 'reading', note: `Reading the schedule on ${chain.site}` });
+    let shows;
+    try {
+      shows = await chain.mod.showtimes(w, siteTheater, movie.title, dates);
+    } catch (err) {
+      emit({ type: 'log', level: 'warn', text: `${t.name}: could not read ${chain.site} (${err.message})` });
+      return viaFandango(t, `${chain.site} unavailable, using Fandango`);
+    }
+    shows = shows
+      .filter(s => new Date(s.utc).getTime() > now)
+      .filter(s => wantedShow(s, variant))
+      .filter(s => !(s.langHint && s.langHint !== variant.lang.toLowerCase()));
+    shows.sort((a, b) => a.utc.localeCompare(b.utc));
+    if (!shows.length) {
+      emit({ type: 'theater', key: t.key, status: 'done', note: `${chain.site} lists no ${variant.lang} showtimes this week` });
+      return;
+    }
+    emit({ type: 'theater', key: t.key, status: 'pricing', note: `Pricing ${shows.length} showtimes on ${chain.site}` });
+    bump(0, shows.length);
+    let priced = 0;
+    for (const st of shows) {
+      if (cancelled()) return;
+      try {
+        const p = await chain.mod.price(w, siteTheater, st);
+        if (p) {
+          const merged = { ...st, lang: st.lang || p.lang, format: st.format || p.format, formatLabel: st.formatLabel || p.formatLabel };
+          if (wantedShow(merged, variant)) {
+            priced++;
+            pushRow(t, merged, p, chain.site);
+          }
+        }
+      } catch (err) {
+        emit({ type: 'log', level: 'warn', text: `${t.name} ${st.local.slice(5, 16).replace('T', ' ')}: price not available (${err.message})` });
+      }
+      bump(1);
+      emit({ type: 'theater', key: t.key, status: 'pricing', note: `Priced ${priced} of ${shows.length} on ${chain.site}` });
+    }
+    emit({ type: 'theater', key: t.key, status: 'done', note: `${priced} showtimes priced on ${chain.site}` });
+  }
+
+  await Promise.all([...groups.entries()].map(async ([g, list]) => {
+    for (const t of list) {
+      if (cancelled()) return;
+      try {
+        if (g === 'fandango') await viaFandango(t);
+        else await viaSite(t);
+      } catch (err) {
+        emit({ type: 'theater', key: t.key, status: 'failed', note: err.message });
+      }
+    }
+  }));
+
+  emit({ type: 'done', rows, message: rows ? `Priced ${rows} showtimes at ${chosen.length} theaters.` : 'No prices could be read.' });
+}
+
+module.exports = { search, chainOf, round2 };

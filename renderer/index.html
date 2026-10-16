@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Ticket Scout</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="bm" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#ffc35a"/><stop offset="1" stop-color="#ff5e62"/>
+          </linearGradient>
+        </defs>
+        <path fill="url(#bm)" d="M5 8a3 3 0 0 1 3-3h16a3 3 0 0 1 3 3v3.2a2.8 2.8 0 0 0 0 5.6V24a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-7.2a2.8 2.8 0 0 0 0-5.6z"/>
+        <path fill="#0a0b10" opacity=".85" d="M16.2 10.2l1.5 3.1 3.4.5-2.5 2.4.6 3.4-3-1.6-3 1.6.6-3.4-2.5-2.4 3.4-.5z"/>
+      </svg>
+      <span>Ticket Scout</span>
+    </div>
+    <button class="zip-pill" id="zipPill" title="Change zip code">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>
+      <span id="zipText">Set zip</span>
+    </button>
+  </header>
+
+  <main id="app"></main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

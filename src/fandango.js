@@ -1,0 +1,148 @@
+const { languageOf, formatFamily } = require('./util');
+
+function variantOf(filmFormatHeader, amenityNames) {
+  const lang = languageOf(amenityNames);
+  const fmt = formatFamily(filmFormatHeader);
+  return { lang, format: fmt, key: `${lang}|${fmt}` };
+}
+
+function posterOf(movie) {
+  const sizes = (movie.poster && movie.poster.size) || {};
+  const url = sizes['400'] || sizes['300'] || sizes['500'] || sizes.full || '';
+  // Fandango poster links name a stand-in image first and the real poster after it,
+  // under /MasterRepository/. A link without that part shows only the stand-in.
+  return /masterrepository/i.test(url) ? url : '';
+}
+
+// Movies playing near a zip code, built from Fandango's theater listings for the
+// next few days. Each movie lists its language and format options, the way
+// Fandango splits "Jailer 2" into Telugu and Tamil showtimes.
+async function catalog(fandango, zip, dates, onProgress = () => {}) {
+  const movies = new Map();
+  const theaters = new Map();
+  let step = 0;
+  const total = dates.length * 2;
+  for (const date of dates) {
+    for (let page = 1; page <= 2; page++) {
+      step++;
+      onProgress({ step, total, date });
+      const url = `/napi/theaterswithshowtimes?zipCode=${encodeURIComponent(zip)}&city=&state=&date=${date}`
+        + `&page=${page}&favTheaterOnly=false&limit=10&isdesktop=true&filter=open-theaters&filterEnabled=true`;
+      let data;
+      try {
+        data = await fandango.json(url);
+      } catch {
+        continue;
+      }
+      for (const th of data.theaters || []) {
+        theaters.set(th.id, { id: th.id, name: th.name, chain: th.chainCode || '', distance: th.distance });
+        for (const m of th.movies || []) {
+          let mv = movies.get(m.id);
+          if (!mv) {
+            mv = {
+              id: String(m.id),
+              title: m.title,
+              poster: posterOf(m),
+              rating: m.rating || '',
+              runtime: m.runtime || 0,
+              releaseDate: m.releaseDate || '',
+              genres: (m.genres || []).map(g => (typeof g === 'string' ? g : g.name)).filter(Boolean),
+              theaters: new Set(),
+              variants: new Map(),
+              showCount: 0,
+              nearest: Infinity,
+            };
+            movies.set(m.id, mv);
+          }
+          if (!mv.poster) mv.poster = posterOf(m);
+          mv.theaters.add(th.id);
+          mv.nearest = Math.min(mv.nearest, th.distance ?? Infinity);
+          for (const v of m.variants || []) {
+            for (const g of v.amenityGroups || []) {
+              const names = (g.amenities || []).map(a => a.name);
+              const vt = variantOf(v.filmFormatHeader, names);
+              const shows = (g.showtimes || []).filter(s => !s.expired).length;
+              if (!shows) continue;
+              let entry = mv.variants.get(vt.key);
+              if (!entry) {
+                entry = { ...vt, theaters: new Set(), shows: 0 };
+                mv.variants.set(vt.key, entry);
+              }
+              entry.theaters.add(th.id);
+              entry.shows += shows;
+              mv.showCount += shows;
+            }
+          }
+        }
+      }
+      const pages = data.pagination && data.pagination.totalPages;
+      if (pages && page >= pages) break;
+    }
+  }
+  return [...movies.values()]
+    .filter(m => m.variants.size)
+    .map(m => ({
+      ...m,
+      theaters: m.theaters.size,
+      nearest: Number.isFinite(m.nearest) ? m.nearest : null,
+      variants: [...m.variants.values()]
+        .map(v => ({ lang: v.lang, format: v.format, key: v.key, theaters: v.theaters.size, shows: v.shows }))
+        .sort((a, b) => b.theaters - a.theaters || b.shows - a.shows),
+    }))
+    .sort((a, b) => b.theaters - a.theaters || b.showCount - a.showCount);
+}
+
+// Theaters near the zip code that show the chosen version of the movie on one date,
+// with Fandango's showtimes for that version.
+async function theatersFor(fandango, movieId, date, zip, variantKey) {
+  const url = `/napi/theaterShowtimeGroupings/${movieId}/${date}?isdesktop=true`
+    + `&postalCode=${encodeURIComponent(zip)}&zip=${encodeURIComponent(zip)}&isDesktopMOP=true`;
+  const data = await fandango.json(url);
+  const out = [];
+  for (const th of (data.theaterShowtimes && data.theaterShowtimes.theaters) || []) {
+    const shows = [];
+    for (const v of th.variants || []) {
+      for (const g of v.amenityGroups || []) {
+        const vt = variantOf(v.filmFormatHeader, (g.amenities || []).map(a => a.name));
+        if (vt.key !== variantKey) continue;
+        for (const s of g.showtimes || []) {
+          if (s.expired) continue;
+          shows.push({ utc: s.dateUtc, local: s.dateLocal, jumpUrl: s.ticketingJumpPageURL, soldOut: !!s.isSoldOut });
+        }
+      }
+    }
+    out.push({
+      fid: th.id,
+      name: th.name,
+      chain: th.chainCode || '',
+      distance: th.distance,
+      address: [th.address1, th.city, th.state, th.zip].filter(Boolean).join(', '),
+      city: th.city,
+      state: th.state,
+      zip: th.zip,
+      shows,
+    });
+  }
+  return out;
+}
+
+// Fallback for chains whose own site the app cannot read: the price on Fandango's
+// seat page. Fandango's price already includes sales tax.
+async function fandangoPrice(ticketsWorker, jumpUrl) {
+  const html = await ticketsWorker.text(jumpUrl, { retries: 2 });
+  const m = html.match(/"ticketTypes":(\[[^\]]*\])/);
+  if (!m) return null;
+  const types = JSON.parse(m[1]);
+  const adult = types.find(t => !/child|senior|military|student/i.test(t.description) && !t.isExhibitorLoyaltyRequired)
+    || types[0];
+  if (!adult) return null;
+  return {
+    beforeTax: null,
+    withTax: adult.price,
+    fee: adult.serviceFee,
+    label: adult.description,
+    types: types.map(t => ({ name: t.description, price: t.price, membersOnly: !!t.isExhibitorLoyaltyRequired })),
+  };
+}
+
+module.exports = { catalog, theatersFor, fandangoPrice, variantOf };

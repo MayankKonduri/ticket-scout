@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.log
+shot-*.png
+selftest-result.json
+tools/_mock.js

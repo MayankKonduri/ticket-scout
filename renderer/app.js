@@ -1,0 +1,651 @@
+/* global scout */
+'use strict';
+
+const $app = document.getElementById('app');
+const $zipText = document.getElementById('zipText');
+const $toast = document.getElementById('toast');
+
+const state = {
+  settings: { zip: '', theaters: 6, days: 7 },
+  catalog: null,
+  catalogError: null,
+  catalogLoading: false,
+  catalogStep: null,
+  query: '',
+  lang: 'All',
+  sort: 'theaters',
+  view: 'home',
+  run: null,
+};
+
+/* ---------- small helpers ---------- */
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'html') el.innerHTML = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+const ICON = {
+  search: '<svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 5.96 12.06l4.24 4.24-1.4 1.4-4.24-4.24A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm8-1v6h-6l2.3-2.3A6.5 6.5 0 0 0 12 5V3a8.5 8.5 0 0 1 6.3 2.8z"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M9.5 16.2 4.8 11.5l-1.4 1.4 6.1 6.1L20.6 7.9l-1.4-1.4z"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24"><path d="M13 5l7 7-7 7-1.4-1.4 4.6-4.6H4v-2h12.2l-4.6-4.6z"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M11 5 4 12l7 7 1.4-1.4L7.8 13H20v-2H7.8l4.6-4.6z"/></svg>',
+  external: '<svg viewBox="0 0 24 24"><path d="M14 3h7v7h-2V6.4l-8.3 8.3-1.4-1.4L17.6 5H14zM5 5h6v2H7v10h10v-4h2v6H5z"/></svg>',
+  film: '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zm2 2v2h2V6zm10 0v2h2V6zM6 10v4h2v-4zm10 0v4h2v-4zM6 16v2h2v-2zm10 0v2h2v-2zM10 6v12h4V6z"/></svg>',
+  pin: '<svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><path d="M8 3h11v13h-2V5H8zM5 7h10v14H5zm2 2v10h6V9z"/></svg>',
+};
+const icon = (name, cls) => h('span', { class: cls || 'ic', html: ICON[name], style: 'display:inline-flex' });
+
+const LANG_COLORS = {
+  Telugu: '#ffa63d', Tamil: '#ff5d73', Hindi: '#a78bfa', Malayalam: '#34d399', Kannada: '#facc15',
+  Punjabi: '#fb923c', Marathi: '#f472b6', Bengali: '#2dd4bf', English: '#60a5fa', Spanish: '#f9a8d4',
+  Korean: '#93c5fd', Japanese: '#fda4af', Mandarin: '#fcd34d', Cantonese: '#fde68a',
+};
+function langColor(lang) {
+  if (LANG_COLORS[lang]) return LANG_COLORS[lang];
+  let x = 0;
+  for (const c of lang) x = (x * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${x} 75% 68%)`;
+}
+
+const CHAIN_STYLE = {
+  'Cinemark.com': { bg: '#c8102e', text: 'CINEMARK' },
+  'AMCTheatres.com': { bg: '#1f1f1f', text: 'AMC', border: '#e4002b' },
+  'RegMovies.com': { bg: '#a57c1b', text: 'REGAL' },
+  Fandango: { bg: '#ff6a13', text: 'FANDANGO' },
+};
+function chainTag(site) {
+  const s = CHAIN_STYLE[site] || CHAIN_STYLE.Fandango;
+  return h('span', { class: 'chain-tag', style: `background:${s.bg};${s.border ? `box-shadow:inset 0 0 0 1px ${s.border}` : ''}` }, s.text);
+}
+function siteName(source) {
+  if (/cinemark/i.test(source)) return 'Cinemark.com';
+  if (/amc/i.test(source)) return 'AMCTheatres.com';
+  if (/regmovies/i.test(source)) return 'RegMovies.com';
+  return 'Fandango';
+}
+
+const cleanTitle = t => String(t || '').replace(/\s*\((?:19|20)\d\d\)\s*$/, '');
+const money = n => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
+const sortPrice = r => (r.beforeTax ?? r.withTax ?? Infinity);
+const isEvening = r => Number(r.local.slice(11, 13)) >= 17;
+
+function dayLabel(local, long) {
+  const d = new Date(`${local.slice(0, 10)}T12:00:00`);
+  const today = new Date();
+  const t0 = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const diff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - t0) / 86400000);
+  const base = d.toLocaleDateString('en-US', { weekday: long ? 'long' : 'short', month: 'short', day: 'numeric' });
+  if (diff === 0) return `Today · ${base}`;
+  if (diff === 1) return `Tomorrow · ${base}`;
+  return base;
+}
+function timeLabel(local) {
+  const [hh, mm] = local.slice(11, 16).split(':').map(Number);
+  const ap = hh >= 12 ? 'PM' : 'AM';
+  return `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${ap}`;
+}
+function runtime(min) {
+  if (!min) return '';
+  return `${Math.floor(min / 60)}h ${min % 60}m`;
+}
+function isDeal(label) {
+  return /discount|matinee|early|value|bargain|twilight/i.test(label || '');
+}
+
+let toastTimer = null;
+function toast(msg, ms = 4500) {
+  $toast.textContent = msg;
+  $toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $toast.hidden = true; }, ms);
+}
+
+function posterEl(movie, cls = 'poster') {
+  const wrap = h('div', { class: cls });
+  const fallback = () => {
+    wrap.innerHTML = '';
+    let hue = 0;
+    for (const c of movie.title) hue = (hue * 17 + c.charCodeAt(0)) % 360;
+    wrap.append(h('div', {
+      class: 'fallback-poster',
+      style: `background:linear-gradient(160deg,hsl(${hue} 55% 32%),hsl(${(hue + 50) % 360} 60% 14%))`,
+    }, cleanTitle(movie.title)));
+  };
+  if (movie.poster) {
+    const img = h('img', { src: movie.poster, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    img.addEventListener('error', fallback, { once: true });
+    wrap.append(img);
+  } else {
+    fallback();
+  }
+  return wrap;
+}
+
+/* ---------- zip ---------- */
+
+function updateZipPill() {
+  $zipText.textContent = state.settings.zip ? `Near ${state.settings.zip}` : 'Set zip';
+}
+
+function openZipPopover() {
+  const old = document.querySelector('.zip-pop');
+  if (old) { old.remove(); return; }
+  const input = h('input', { value: state.settings.zip || '', maxlength: 5, inputmode: 'numeric', placeholder: 'Zip code' });
+  const save = async () => {
+    const z = input.value.trim();
+    if (!/^\d{5}$/.test(z)) { input.focus(); input.style.borderColor = 'var(--bad)'; return; }
+    pop.remove();
+    await setZip(z);
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') pop.remove(); });
+  const pop = h('div', { class: 'zip-pop' },
+    h('div', { class: 'label', style: 'margin:0 0 8px' }, 'Your zip code'),
+    input,
+    h('div', { class: 'r' },
+      h('button', { class: 'btn small ghost', onclick: () => pop.remove() }, 'Cancel'),
+      h('button', { class: 'btn small primary', onclick: save }, 'Save')));
+  document.body.append(pop);
+  input.focus();
+  input.select();
+}
+
+async function setZip(zip) {
+  state.settings.zip = zip;
+  state.settings = await scout.setSettings({ zip });
+  updateZipPill();
+  state.view = 'home';
+  loadCatalog(false);
+}
+
+/* ---------- catalog ---------- */
+
+async function loadCatalog(force) {
+  if (!state.settings.zip) { render(); return; }
+  state.catalogLoading = true;
+  state.catalogError = null;
+  state.catalogStep = null;
+  render();
+  try {
+    state.catalog = await scout.getCatalog(state.settings.zip, force);
+  } catch (err) {
+    state.catalogError = err.message || String(err);
+  }
+  state.catalogLoading = false;
+  render();
+}
+
+function filteredMovies() {
+  const movies = (state.catalog && state.catalog.movies) || [];
+  const q = state.query.trim().toLowerCase();
+  let out = movies.filter(m => !q || m.title.toLowerCase().includes(q));
+  if (state.lang !== 'All') out = out.filter(m => m.variants.some(v => v.lang === state.lang));
+  if (state.sort === 'az') out = [...out].sort((a, b) => cleanTitle(a.title).localeCompare(cleanTitle(b.title)));
+  if (state.sort === 'new') out = [...out].sort((a, b) => String(b.releaseDate).localeCompare(String(a.releaseDate)));
+  return out;
+}
+
+function languageCounts() {
+  const counts = new Map();
+  for (const m of (state.catalog && state.catalog.movies) || []) {
+    for (const l of new Set(m.variants.map(v => v.lang))) counts.set(l, (counts.get(l) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => (a[0] === 'English' ? -1 : b[0] === 'English' ? 1 : b[1] - a[1]));
+}
+
+function renderHome() {
+  const wrap = h('div', { class: 'wrap' });
+  if (!state.settings.zip) {
+    const input = h('input', { maxlength: 5, inputmode: 'numeric', placeholder: 'e.g. 90045' });
+    const go = () => { if (/^\d{5}$/.test(input.value.trim())) setZip(input.value.trim()); };
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    wrap.append(h('div', { class: 'state' },
+      h('div', { class: 'big-icon', html: ICON.pin }),
+      h('h2', {}, 'Where are you watching?'),
+      h('p', {}, 'Enter your zip code to see every movie playing nearby.'),
+      h('div', { class: 'search', style: 'width:280px;margin-top:16px' }, input,
+        h('button', { class: 'btn small primary', onclick: go }, 'Go'))));
+    setTimeout(() => input.focus(), 50);
+    return wrap;
+  }
+
+  const fetched = state.catalog && state.catalog.zip === state.settings.zip
+    ? new Date(state.catalog.fetchedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : null;
+  wrap.append(h('div', { class: 'hero' },
+    h('div', {},
+      h('h1', {}, 'What are we ', h('em', {}, 'watching'), '?'),
+      h('p', {}, `Movies playing near ${state.settings.zip}`, fetched ? ` · listings from Fandango at ${fetched}` : '')),
+    h('button', { class: 'btn', onclick: () => loadCatalog(true), disabled: state.catalogLoading }, icon('refresh'), 'Refresh')));
+
+  const search = h('input', { placeholder: 'Search movies…', value: state.query });
+  search.addEventListener('input', () => { state.query = search.value; renderGridOnly(); });
+  const sort = h('select', { class: 'btn' },
+    h('option', { value: 'theaters' }, 'Most theaters'),
+    h('option', { value: 'new' }, 'Newest'),
+    h('option', { value: 'az' }, 'A – Z'));
+  sort.value = state.sort;
+  sort.addEventListener('change', () => { state.sort = sort.value; renderGridOnly(); });
+  wrap.append(h('div', { class: 'toolbar' }, h('label', { class: 'search' }, icon('search', ''), search), sort));
+
+  if (state.catalogLoading) {
+    const step = state.catalogStep;
+    wrap.append(h('div', { class: 'loading-line' }, h('div', { class: 'spinner' }),
+      step ? `Reading Fandango listings for ${step.date} (${step.step} of ${step.total})…` : 'Opening Fandango…'));
+    const grid = h('div', { class: 'grid' });
+    for (let i = 0; i < 14; i++) {
+      grid.append(h('div', {}, h('div', { class: 'poster skeleton' }), h('div', { class: 'sk-line skeleton', style: 'width:80%' }), h('div', { class: 'sk-line skeleton', style: 'width:45%' })));
+    }
+    wrap.append(grid);
+    return wrap;
+  }
+  if (state.catalogError) {
+    wrap.append(h('div', { class: 'state' },
+      h('div', { class: 'big-icon', html: ICON.film }),
+      h('h2', {}, 'Could not load the listings'),
+      h('p', {}, state.catalogError),
+      h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: () => loadCatalog(true) }, 'Try again')));
+    return wrap;
+  }
+
+  const chips = h('div', { class: 'chips' });
+  const total = ((state.catalog && state.catalog.movies) || []).length;
+  chips.append(h('button', { class: `chip ${state.lang === 'All' ? 'on' : ''}`, onclick: () => { state.lang = 'All'; render(); } },
+    'All', h('span', { class: 'n' }, total)));
+  for (const [lang, n] of languageCounts()) {
+    chips.append(h('button', { class: `chip ${state.lang === lang ? 'on' : ''}`, onclick: () => { state.lang = lang; render(); } },
+      h('span', { class: 'dot', style: `background:${langColor(lang)}` }), lang, h('span', { class: 'n' }, n)));
+  }
+  wrap.append(chips);
+  wrap.append(h('div', { id: 'grid' }));
+  setTimeout(renderGridOnly, 0);
+  return wrap;
+}
+
+function renderGridOnly() {
+  const host = document.getElementById('grid');
+  if (!host) return;
+  host.innerHTML = '';
+  const movies = filteredMovies();
+  if (!movies.length) {
+    host.append(h('div', { class: 'state' }, h('div', { class: 'big-icon', html: ICON.search }),
+      h('h2', {}, 'Nothing matches'), h('p', {}, 'Try another search or language.')));
+    return;
+  }
+  const grid = h('div', { class: 'grid' });
+  for (const m of movies) {
+    const langs = [...new Set(m.variants.map(v => v.lang))];
+    const shown = state.lang !== 'All' ? [state.lang, ...langs.filter(l => l !== state.lang)] : langs;
+    const card = h('div', { class: 'card', tabindex: 0, onclick: () => openSheet(m), onkeydown: e => { if (e.key === 'Enter') openSheet(m); } },
+      (() => {
+        const p = posterEl(m);
+        p.append(h('span', { class: 'count' }, `${m.theaters} ${m.theaters === 1 ? 'theater' : 'theaters'}`));
+        p.append(h('div', { class: 'badges' }, shown.slice(0, 3).map(l =>
+          h('span', { class: 'lang-badge' }, h('i', { style: `background:${langColor(l)}` }), l)),
+        shown.length > 3 ? h('span', { class: 'lang-badge' }, `+${shown.length - 3}`) : null));
+        return p;
+      })(),
+      h('h3', { title: cleanTitle(m.title) }, cleanTitle(m.title)),
+      h('div', { class: 'meta' }, [m.rating, runtime(m.runtime)].filter(Boolean).join(' · ') || ' '));
+    grid.append(card);
+  }
+  host.append(grid);
+}
+
+/* ---------- movie sheet ---------- */
+
+function openSheet(movie) {
+  const variants = [...movie.variants].sort((a, b) =>
+    (state.lang !== 'All' ? (b.lang === state.lang) - (a.lang === state.lang) : 0) || b.theaters - a.theaters);
+  let pick = variants[0];
+  let theaters = state.settings.theaters || 6;
+  let days = state.settings.days || 7;
+  let zip = state.settings.zip;
+
+  const scrim = h('div', { class: 'scrim', onclick: e => { if (e.target === scrim) scrim.remove(); } });
+  const variantBox = h('div', { class: 'variants' });
+  const drawVariants = () => {
+    variantBox.innerHTML = '';
+    for (const v of variants) {
+      variantBox.append(h('button', { class: `variant ${v === pick ? 'on' : ''}`, onclick: () => { pick = v; drawVariants(); } },
+        h('span', { class: 'tick', html: ICON.check }),
+        h('div', { class: 'v-lang' }, h('i', { style: `background:${langColor(v.lang)}` }), v.lang),
+        h('span', { class: 'v-fmt' }, v.format),
+        h('div', { class: 'v-sub' }, `${v.theaters} ${v.theaters === 1 ? 'theater' : 'theaters'} nearby · ${v.shows} showtimes`)));
+    }
+  };
+  drawVariants();
+
+  const zipInput = h('input', { value: zip, maxlength: 5, inputmode: 'numeric' });
+  zipInput.addEventListener('input', () => { zip = zipInput.value.trim(); });
+  const tNum = h('b', {}, theaters);
+  const step = d => { theaters = Math.max(1, Math.min(12, theaters + d)); tNum.textContent = theaters; };
+  const seg = h('div', { class: 'seg' });
+  const drawSeg = () => {
+    seg.innerHTML = '';
+    for (const d of [3, 5, 7]) seg.append(h('button', { class: d === days ? 'on' : '', onclick: () => { days = d; drawSeg(); } }, `${d} days`));
+  };
+  drawSeg();
+
+  const go = async () => {
+    if (!/^\d{5}$/.test(zip)) { zipInput.focus(); zipInput.parentElement.style.borderColor = 'var(--bad)'; return; }
+    state.settings = await scout.setSettings({ theaters, days });
+    scrim.remove();
+    startSearch(movie, pick, zip, theaters, days);
+  };
+
+  const facts = [movie.rating, runtime(movie.runtime), (movie.genres || []).slice(0, 2).join(', '),
+    movie.releaseDate ? `Released ${new Date(`${String(movie.releaseDate).slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : '']
+    .filter(Boolean);
+
+  const sheet = h('div', { class: 'sheet' },
+    h('div', { class: 'backdrop' }, movie.poster ? h('img', { src: movie.poster, alt: '' }) : null),
+    h('button', { class: 'close', onclick: () => scrim.remove(), html: ICON.close, title: 'Close' }),
+    h('div', { class: 'side' }, posterEl(movie)),
+    h('div', { class: 'body' },
+      h('div', { class: 'label', style: 'margin-top:4px' }, `${movie.theaters} theaters near ${state.settings.zip}`),
+      h('h2', {}, cleanTitle(movie.title)),
+      h('div', { class: 'facts' }, facts.map(f => h('span', {}, f))),
+      h('div', { class: 'label' }, 'Choose a version'),
+      variantBox,
+      h('div', { class: 'label' }, 'Search'),
+      h('div', { class: 'opts' },
+        h('label', { class: 'field' }, h('small', {}, 'Zip code'), zipInput),
+        h('div', { class: 'field' }, h('small', {}, 'Closest theaters'),
+          h('div', { class: 'stepper' }, h('button', { onclick: () => step(-1) }, '−'), tNum, h('button', { onclick: () => step(1) }, '+'))),
+        h('div', { class: 'field' }, h('small', {}, 'Starting today'), seg)),
+      h('div', { class: 'go-row' },
+        h('p', {}, 'Ticket Scout checks each theater\'s own website (Cinemark, AMC, Regal) and shows the adult price before tax and online fees.'),
+        h('button', { class: 'btn primary go', onclick: go }, 'Find cheapest tickets', icon('arrow')))));
+  scrim.append(sheet);
+  document.body.append(scrim);
+  const esc = e => { if (e.key === 'Escape') { scrim.remove(); document.removeEventListener('keydown', esc); } };
+  document.addEventListener('keydown', esc);
+}
+
+/* ---------- search ---------- */
+
+async function startSearch(movie, variant, zip, theaters, days) {
+  if (state.run && !state.run.finished) scout.cancelSearch(state.run.id);
+  state.run = {
+    id: null, movie, variant, zip, theaters: new Map(), order: [], rows: [], phase: 'discover',
+    discover: { index: 0, count: days }, done: 0, total: 0, started: Date.now(), finished: false,
+    activity: `Looking up theaters near ${zip} on Fandango…`, message: '', warnings: [],
+    view: 'price', filterTheater: 'all', filterTime: 'all',
+  };
+  state.view = 'search';
+  render();
+  state.run.id = await scout.startSearch({ movie, variant, zip, maxTheaters: theaters, days });
+}
+
+let renderQueued = false;
+function queueRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; if (state.view === 'search') renderSearchParts(); });
+}
+
+function onSearchEvent(ev) {
+  const run = state.run;
+  if (!run || (run.id && ev.id !== run.id)) return;
+  if (!run.id) run.id = ev.id;
+  switch (ev.type) {
+    case 'phase': run.phase = ev.phase; run.activity = ev.text; break;
+    case 'discover':
+      run.discover = { index: ev.index + 1, count: ev.count };
+      run.activity = `Checking Fandango for ${dayLabel(`${ev.date}T12:00`)}`;
+      break;
+    case 'theaters':
+      for (const t of ev.theaters) {
+        run.theaters.set(t.key, { ...t, status: 'queued', note: 'Waiting…' });
+        run.order.push(t.key);
+      }
+      break;
+    case 'theater': {
+      const t = run.theaters.get(ev.key);
+      if (t) { t.status = ev.status; t.note = ev.note || t.note; run.activity = `${t.name}: ${t.note}`; }
+      break;
+    }
+    case 'progress': run.done = ev.done; run.total = ev.total; break;
+    case 'result': run.rows.push(ev.row); break;
+    case 'log': run.warnings.push(ev.text); run.activity = ev.text; break;
+    case 'done': run.finished = true; run.phase = 'done'; run.message = ev.message; run.activity = ev.message; break;
+    case 'error': run.finished = true; run.phase = 'done'; run.message = `Search stopped: ${ev.text}`; run.activity = run.message; break;
+    default: break;
+  }
+  queueRender();
+}
+
+function renderSearch() {
+  const run = state.run;
+  const wrap = h('div', { class: 'wrap' });
+  wrap.append(h('div', { class: 'sr-head' },
+    h('button', { class: 'btn ghost small', onclick: () => { state.view = 'home'; render(); } }, icon('back'), 'Movies'),
+    h('div', { class: 'thumb' }, run.movie.poster ? h('img', { src: run.movie.poster, alt: '' }) : null),
+    h('div', {},
+      h('h1', {}, cleanTitle(run.movie.title)),
+      h('div', { class: 'sub' },
+        h('span', { class: 'pill' }, h('i', { style: `background:${langColor(run.variant.lang)}` }), run.variant.lang),
+        h('span', { class: 'pill' }, run.variant.format),
+        h('span', {}, `Closest theaters to ${run.zip} · next ${run.discover.count} days`))),
+    h('div', { class: 'spacer' }),
+    h('div', { id: 'srActions' })));
+  wrap.append(h('div', { id: 'progressHost' }));
+  wrap.append(h('div', { id: 'resultsHost' }));
+  return wrap;
+}
+
+function renderSearchParts() {
+  const run = state.run;
+  if (!run) return;
+  const actions = document.getElementById('srActions');
+  if (actions) {
+    actions.innerHTML = '';
+    actions.append(run.finished
+      ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, state.settings.theaters, run.discover.count) }, icon('refresh'), 'Search again')
+      : h('button', { class: 'btn', onclick: () => { scout.cancelSearch(run.id); run.finished = true; run.phase = 'done'; run.message = 'Search stopped.'; queueRender(); } }, 'Stop'));
+  }
+  const ph = document.getElementById('progressHost');
+  if (ph) { ph.innerHTML = ''; ph.append(progressPanel(run)); }
+  const rh = document.getElementById('resultsHost');
+  if (rh) { rh.innerHTML = ''; rh.append(resultsPanel(run)); }
+}
+
+function progressPanel(run) {
+  const order = ['discover', 'price', 'done'];
+  const at = run.finished ? 3 : order.indexOf(run.phase);
+  const stepEl = (i, label) => h('div', { class: `step ${i === at ? 'active' : i < at ? 'done' : ''}` },
+    h('span', { class: 'ix', html: i < at ? ICON.check : String(i + 1) }), label);
+  let pct = 0;
+  if (run.phase === 'discover') pct = 12 * (run.discover.index / Math.max(1, run.discover.count));
+  else if (run.phase === 'price') pct = run.total ? 12 + 88 * (run.done / run.total) : 12;
+  else pct = 100;
+  const secs = Math.round(((run.finished ? run.endedAt || Date.now() : Date.now()) - run.started) / 1000);
+  if (run.finished && !run.endedAt) run.endedAt = Date.now();
+  let count = `${run.rows.length} prices found`;
+  if (!run.finished && run.phase === 'discover') count = `Fandango day ${run.discover.index} of ${run.discover.count}`;
+  else if (!run.finished && run.phase === 'price') count = run.total ? `${run.done} of ${run.total} showtimes priced` : 'Reading schedules';
+
+  const panel = h('div', { class: 'panel progress-panel' },
+    h('div', { class: 'steps' },
+      stepEl(0, 'Find nearby theaters'), h('span', { class: 'step-sep' }),
+      stepEl(1, 'Check each theater\'s website'), h('span', { class: 'step-sep' }),
+      stepEl(2, 'Done')),
+    h('div', { class: `bar ${run.finished ? '' : 'busy'}` }, h('span', { style: `width:${pct.toFixed(1)}%` })),
+    h('div', { class: 'prog-meta' },
+      h('span', { class: 'activity' }, run.finished ? '' : h('span', { class: 'spinner', style: 'display:inline-block;vertical-align:-3px;margin-right:8px;width:13px;height:13px' }), run.activity || ''),
+      h('span', {}, `${count} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`)));
+
+  if (run.order.length) {
+    const list = h('div', { class: 'theaters' });
+    for (const key of run.order) {
+      const t = run.theaters.get(key);
+      const cls = t.status === 'done' ? 'done' : t.status === 'failed' ? 'failed' : t.status === 'queued' ? '' : 'busy';
+      list.append(h('div', { class: 'th-row' },
+        h('span', { class: `status-dot ${cls}` }),
+        chainTag(t.chain),
+        h('div', { class: 'th-main' },
+          h('div', { class: 'th-name', title: t.address || '' }, t.name),
+          h('div', { class: 'th-note' }, `${t.distance != null ? `${Number(t.distance).toFixed(1)} mi · ` : ''}${t.note || ''}`))));
+    }
+    panel.append(list);
+  }
+  return panel;
+}
+
+function filteredRows(run) {
+  return run.rows.filter(r =>
+    (run.filterTheater === 'all' || r.theaterKey === run.filterTheater)
+    && (run.filterTime === 'all' || (run.filterTime === 'evening' ? isEvening(r) : !isEvening(r))));
+}
+
+function copyRow(r) {
+  const text = `${cleanTitle(state.run.movie.title)} (${r.lang}, ${r.formatLabel || r.format}) — ${dayLabel(r.local, true)} at ${timeLabel(r.local)} — ${r.theater} — ${money(r.beforeTax ?? r.withTax)} ${r.beforeTax != null ? 'before tax' : 'incl. tax'} (${r.label}) — ${r.buyUrl}`;
+  navigator.clipboard.writeText(text).then(() => toast('Copied the showtime details.'), () => toast('Could not copy.'));
+}
+
+function resultsPanel(run) {
+  const wrap = h('div', {});
+  if (!run.rows.length) {
+    if (run.finished) {
+      wrap.append(h('div', { class: 'state' }, h('div', { class: 'big-icon', html: ICON.film }),
+        h('h2', {}, 'No prices found'), h('p', {}, run.message || 'Try a different version, zip code or more theaters.')));
+    }
+    return wrap;
+  }
+  const open = run.rows.filter(r => !r.soldOut);
+  const sorted = [...(open.length ? open : run.rows)].sort((a, b) => sortPrice(a) - sortPrice(b) || a.utc.localeCompare(b.utc));
+  const best = sorted[0];
+  const sameCount = sorted.filter(r => sortPrice(r) === sortPrice(best)).length - 1;
+  const bestEvening = sorted.find(isEvening);
+
+  wrap.append(h('div', { class: 'best' },
+    h('div', {},
+      h('div', { class: 'tag' }, run.finished ? 'Cheapest ticket' : 'Cheapest so far'),
+      h('div', { class: 'price' }, h('small', {}, '$'), Number(sortPrice(best)).toFixed(2)),
+      h('div', { class: 'withtax' }, best.beforeTax != null ? `before tax · ${best.withTax != null ? `${money(best.withTax)} with tax` : 'plus tax'}` : 'includes tax (Fandango price)')),
+    h('div', {},
+      h('div', { class: 'what' }, `${dayLabel(best.local, true)} · ${timeLabel(best.local)}`),
+      h('div', { class: 'where' }, `${best.theater}${best.distance != null ? ` · ${Number(best.distance).toFixed(1)} mi` : ''}`),
+      h('div', { class: 'kind', style: 'display:flex;gap:6px;margin-top:10px;flex-wrap:wrap' },
+        h('span', { class: `ticket-type ${isDeal(best.label) ? 'deal' : ''}` }, best.label),
+        h('span', { class: 'fmt-tag' }, `${best.lang} · ${best.formatLabel || best.format}`),
+        h('span', { class: 'fmt-tag' }, `Price from ${siteName(best.source)}`)),
+      h('div', { class: 'also' },
+        sameCount > 0 ? `${sameCount} more showtime${sameCount > 1 ? 's' : ''} at this price. ` : '',
+        bestEvening && bestEvening !== best && !isEvening(best) ? `Cheapest at 5 PM or later: ${money(sortPrice(bestEvening))} on ${dayLabel(bestEvening.local)} ${timeLabel(bestEvening.local)} at ${bestEvening.theater}.` : '')),
+    h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+      h('button', { class: 'btn primary', onclick: () => scout.open(best.buyUrl) }, `Open on ${siteName(best.source)}`, icon('external')),
+      h('button', { class: 'btn small ghost', onclick: () => copyRow(best) }, icon('copy'), 'Copy details'))));
+
+  const theaterSel = h('select', { class: 'btn small' }, h('option', { value: 'all' }, 'All theaters'),
+    run.order.map(k => h('option', { value: k }, run.theaters.get(k).name)));
+  theaterSel.value = run.filterTheater;
+  theaterSel.addEventListener('change', () => { run.filterTheater = theaterSel.value; queueRender(); });
+  const timeTabs = h('div', { class: 'tabs' },
+    [['all', 'Any time'], ['matinee', 'Before 5 PM'], ['evening', '5 PM & later']].map(([k, l]) =>
+      h('button', { class: run.filterTime === k ? 'on' : '', onclick: () => { run.filterTime = k; queueRender(); } }, l)));
+  const viewTabs = h('div', { class: 'tabs' },
+    [['price', 'By price'], ['day', 'By day']].map(([k, l]) =>
+      h('button', { class: run.view === k ? 'on' : '', onclick: () => { run.view = k; queueRender(); } }, l)));
+  wrap.append(h('div', { class: 'res-tools' }, viewTabs, timeTabs, h('span', { class: 'grow' }), theaterSel));
+
+  const rows = filteredRows(run);
+  const minPrice = Math.min(...rows.map(sortPrice));
+  if (run.view === 'price') {
+    const list = h('div', { class: 'list' });
+    rows.sort((a, b) => sortPrice(a) - sortPrice(b) || a.utc.localeCompare(b.utc));
+    for (const r of rows.slice(0, 200)) {
+      list.append(h('div', { class: 'row', style: r.soldOut ? 'opacity:.5' : '' },
+        h('div', { class: `p ${sortPrice(r) === minPrice ? 'cheapest' : ''}` }, money(sortPrice(r)),
+          h('small', {}, r.beforeTax != null ? (r.withTax != null ? `${money(r.withTax)} w/ tax` : 'before tax') : 'incl. tax')),
+        h('div', { class: 'when' }, h('b', {}, dayLabel(r.local)), h('span', {}, timeLabel(r.local))),
+        h('div', { class: 'where' }, h('b', { title: r.address || '' }, r.theater),
+          h('span', {}, `${r.distance != null ? `${Number(r.distance).toFixed(1)} mi · ` : ''}${siteName(r.source)}${r.seatsLeft != null ? ` · ${r.seatsLeft} seats left` : ''}${r.soldOut ? ' · sold out' : ''}`)),
+        h('div', { class: 'kind' },
+          h('span', { class: `ticket-type ${isDeal(r.label) ? 'deal' : ''}` }, r.label),
+          h('span', { class: 'fmt-tag' }, r.formatLabel || r.format)),
+        h('div', { style: 'display:flex;gap:6px' },
+          h('button', { class: 'btn small ghost', title: 'Copy details', onclick: () => copyRow(r), html: ICON.copy, style: 'width:34px;padding:0;justify-content:center' }),
+          h('button', { class: 'btn small open-btn', onclick: () => scout.open(r.buyUrl) }, 'Open', icon('external')))));
+    }
+    wrap.append(list);
+  } else {
+    const byDay = new Map();
+    for (const r of rows) {
+      const d = r.local.slice(0, 10);
+      if (!byDay.has(d)) byDay.set(d, []);
+      byDay.get(d).push(r);
+    }
+    const days = h('div', { class: 'days' });
+    for (const d of [...byDay.keys()].sort()) {
+      const list = byDay.get(d).sort((a, b) => a.utc.localeCompare(b.utc));
+      const dayMin = Math.min(...list.map(sortPrice));
+      days.append(h('div', { class: 'day' },
+        h('h4', {}, dayLabel(`${d}T12:00`, true)),
+        h('div', { class: 'dsub' }, `From ${money(dayMin)} · ${list.length} showtime${list.length > 1 ? 's' : ''}`),
+        list.map(r => h('div', { class: `slot ${sortPrice(r) === dayMin ? 'min' : ''}`, title: `${r.label} · open on ${siteName(r.source)}`, onclick: () => scout.open(r.buyUrl) },
+          h('span', { class: 't' }, timeLabel(r.local)),
+          h('span', { class: 'sp' }, money(sortPrice(r))),
+          h('span', { class: 'w' }, `${r.theater.replace(/\s+and XD$/i, '')} · ${r.label}`)))));
+    }
+    wrap.append(days);
+  }
+
+  const usesFandango = run.rows.some(r => siteName(r.source) === 'Fandango');
+  const usesRegal = run.rows.some(r => siteName(r.source) === 'RegMovies.com');
+  wrap.append(h('div', { class: 'footnote' },
+    h('div', {}, 'Prices are the adult ticket price each theater\'s own website gives for that showtime, before sales tax and online fees, with no membership or rewards discounts. "Open" goes straight to that showtime on the theater\'s site.'),
+    usesRegal ? h('div', {}, 'Regal reports its prices with tax included; the price shown here subtracts the tax Regal reports.') : null,
+    usesFandango ? h('div', { class: 'warn-line' }, 'Some theaters are not Cinemark, AMC or Regal, so their prices come from Fandango and include sales tax.') : null,
+    run.warnings.length ? h('div', { class: 'warn-line' }, `${run.warnings.length} step${run.warnings.length > 1 ? 's' : ''} had trouble: ${run.warnings.slice(-3).join(' · ')}`) : null));
+  return wrap;
+}
+
+/* ---------- top-level render ---------- */
+
+function render() {
+  $app.innerHTML = '';
+  if (state.view === 'search' && state.run) {
+    $app.append(renderSearch());
+    renderSearchParts();
+  } else {
+    $app.append(renderHome());
+  }
+}
+
+setInterval(() => {
+  if (state.view === 'search' && state.run && !state.run.finished) queueRender();
+}, 1000);
+
+document.getElementById('zipPill').addEventListener('click', openZipPopover);
+scout.onSearchEvent(onSearchEvent);
+scout.onCatalogProgress(p => {
+  state.catalogStep = p;
+  if (state.view === 'home' && state.catalogLoading) {
+    const line = document.querySelector('.loading-line');
+    if (line) line.lastChild.textContent = `Reading Fandango listings for ${p.date} (${p.step} of ${p.total})…`;
+  }
+});
+scout.onNeedsHuman(({ site }) => toast(`${site} wants to confirm you are a person. A window opened — finish the check there and the search continues.`, 12000));
+
+(async () => {
+  state.settings = { ...state.settings, ...(await scout.getSettings()) };
+  updateZipPill();
+  loadCatalog(false);
+})();
