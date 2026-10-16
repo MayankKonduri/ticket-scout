@@ -41,6 +41,7 @@ async function catalog(fandango, zip, dates, onProgress = () => {}) {
           if (!mv) {
             mv = {
               id: String(m.id),
+              slug: String(m.mopURI || '').split('/').filter(Boolean)[0] || '',
               title: m.title,
               poster: posterOf(m),
               rating: m.rating || '',
@@ -126,6 +127,13 @@ async function theatersFor(fandango, movieId, date, zip, variantKey) {
   return out;
 }
 
+// Dates on which the movie has showtimes near the zip code, as Fandango's own
+// date picker shows them. Used to gray out the other days in the calendar.
+async function movieDates(fandango, slug, zip) {
+  const data = await fandango.json(`/napi/movieCalendar/${slug}?postalCode=${encodeURIComponent(zip)}&zip=${encodeURIComponent(zip)}`);
+  return (data.movieCalendar && data.movieCalendar.showtimeDates) || [];
+}
+
 // One page (10 theaters, nearest first) of Fandango's full listing for a zip code
 // and date, kept to the chosen version of one movie. This listing reaches about
 // 50 miles; the per-movie list above stops near 15 miles in busy cities.
@@ -182,4 +190,4 @@ async function fandangoPrice(ticketsWorker, jumpUrl) {
   };
 }
 
-module.exports = { catalog, theatersFor, listingPage, fandangoPrice, variantOf };
+module.exports = { catalog, theatersFor, listingPage, movieDates, fandangoPrice, variantOf };

@@ -55,7 +55,7 @@ const NEAREST = 10;
 // fewer than 10, Fandango's full listing (about 50 miles) is read as well.
 async function discover(opts, workers, emit) {
   const { movie, variant, zip, days = 7 } = opts;
-  const dates = nextDates(days);
+  const dates = opts.dates && opts.dates.length ? [...opts.dates].sort() : nextDates(days);
   const now = Date.now();
   const found = new Map();
   const add = t => {
@@ -114,7 +114,7 @@ async function discover(opts, workers, emit) {
 // each theater chain's own website.
 async function search(opts, workers, emit) {
   const { movie, variant, zip, days = 7 } = opts;
-  const dates = nextDates(days);
+  const dates = opts.dates && opts.dates.length ? [...opts.dates].sort() : nextDates(days);
   const now = Date.now();
   const cancelled = () => opts.signal && opts.signal.cancelled;
   let done = 0;

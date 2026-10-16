@@ -9,7 +9,8 @@
     "start": "electron .",
     "selftest": "electron . --selftest",
     "icon": "electron tools/make-icon.js",
-    "pack": "electron-packager . \"Ticket Scout\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --ignore=^/dist --ignore=^/tools --ignore=\\.log$ --ignore=^/shot- --ignore=^/selftest-result --asar"
+    "pack": "electron-packager . \"Ticket Scout\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --ignore=^/dist --ignore=^/tools --ignore=\\.log$ --ignore=^/shot- --ignore=^/selftest-result --asar --app-copyright=\"Ticket Scout\" --win32metadata.CompanyName=\"Ticket Scout\" --win32metadata.FileDescription=\"Ticket Scout\" --win32metadata.ProductName=\"Ticket Scout\"",
+    "install-app": "npm run pack && electron tools/install.js"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",

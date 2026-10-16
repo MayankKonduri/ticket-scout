@@ -5,7 +5,7 @@ const { SiteWorker } = require('./worker');
 const fandango = require('./fandango');
 const { search, discover } = require('./search');
 const { recheck } = require('./saved');
-const { nextDates } = require('./util');
+const { nextDates, slugify } = require('./util');
 
 app.setName('Ticket Scout');
 app.setAppUserModelId('com.ticketscout.app');
@@ -18,6 +18,7 @@ const args = Object.fromEntries(process.argv.slice(1)
   }));
 
 const CATALOG_TTL = 3 * 60 * 60 * 1000;
+const testRun = !!(args.selftest || args.shot || args.hidden);
 let mainWin = null;
 let workers = null;
 const searches = new Map();
@@ -164,11 +165,17 @@ async function checkSaved(ids) {
       if (!byChain.has(k)) byChain.set(k, []);
       byChain.get(k).push(it);
     }
-    const problems = [];
     await Promise.all([...byChain.values()].map(async list => {
       for (const it of list) {
-        const check = await recheck(workers, it);
-        const prev = it.check || {};
+        // Saved showtimes are always checked against the live sites, not the cache.
+        const ws = Object.values(workers);
+        ws.forEach(w => { w.fresh++; });
+        let check;
+        try {
+          check = await recheck(workers, it);
+        } finally {
+          ws.forEach(w => { w.fresh--; });
+        }
         // Compare like with like: a before-tax price only with a before-tax price.
         const both = (a, b) => a != null && b != null;
         check.priceChanged = both(check.beforeTax, it.beforeTax)
@@ -176,26 +183,16 @@ async function checkSaved(ids) {
           : both(check.withTax, it.withTax) && Math.abs(check.withTax - it.withTax) > 0.009;
         const updated = updateSaved(it.id, { check });
         if (updated) send('saved:update', { id: it.id, check });
-        if (['soldout', 'gone', 'closed'].includes(check.status) && prev.status !== check.status) problems.push({ it, check });
-        else if (check.status === 'few' && prev.status !== 'few') problems.push({ it, check });
       }
     }));
-    if (problems.length && mainWin && !mainWin.isFocused() && Notification.isSupported()) {
-      const words = { soldout: 'is sold out', gone: 'is no longer listed', closed: 'is no longer on sale', few: 'is almost full' };
-      const first = problems[0];
-      new Notification({
-        title: 'Ticket Scout · saved showtimes',
-        body: `${first.it.movie.title.replace(/\s*\(\d{4}\)$/, '')} at ${first.it.theater} ${words[first.check.status]}`
-          + (problems.length > 1 ? ` (+${problems.length - 1} more)` : ''),
-        icon: path.join(__dirname, '..', 'build', 'icon.png'),
-      }).show();
-    }
     send('saved:checked', { at: Date.now() });
   })().finally(() => { checking = null; });
   return checking;
 }
 
 ipcMain.handle('saved:list', () => pruneSaved());
+ipcMain.handle('movie:dates', (_e, { movie, zip }) =>
+  fandango.movieDates(workers.fandango, movie.slug || `${slugify(movie.title)}-${movie.id}`, zip));
 ipcMain.handle('saved:add', (_e, item) => {
   const s = readStore();
   s.saved = (s.saved || []).filter(x => x.id !== item.id);
@@ -255,8 +252,9 @@ ipcMain.handle('search:start', (_e, opts) => {
       const p = ev.row.beforeTax ?? ev.row.withTax;
       if (!ev.row.soldOut && (!best || p < best.p)) best = { p, row: ev.row };
     }
-    // A search takes minutes, so tell the person when it ends if they looked away.
-    if (ev.type === 'done' && mainWin && !mainWin.isFocused()) {
+    // A search takes minutes, so one notification says when it has finished if the
+    // window is not in front. Test runs (hidden windows) never notify.
+    if (ev.type === 'done' && !testRun && mainWin && !mainWin.isFocused()) {
       mainWin.flashFrame(true);
       if (Notification.isSupported()) {
         new Notification({

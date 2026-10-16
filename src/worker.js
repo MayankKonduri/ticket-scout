@@ -2,6 +2,7 @@ const { BrowserWindow, session } = require('electron');
 const { sleep } = require('./util');
 
 const PARTITION = 'persist:ticket-scout-sites';
+const CACHE_MS = 10 * 60 * 1000;
 let sessionReady = false;
 
 function workerSession() {
@@ -43,6 +44,9 @@ class SiteWorker {
     this.ready = null;
     this.chain = Promise.resolve();
     this.last = 0;
+    this.cache = new Map();
+    // Above zero while saved showtimes are being checked; the cache is skipped then.
+    this.fresh = 0;
   }
 
   ensure() {
@@ -128,7 +132,8 @@ class SiteWorker {
 
   _schedule(task) {
     const run = this.chain.then(async () => {
-      const wait = this.last + this.minInterval - Date.now();
+      // A little variation in the pause, as a person browsing would have.
+      const wait = this.last + this.minInterval * (0.9 + Math.random() * 0.4) - Date.now();
       if (wait > 0) await sleep(wait);
       try {
         return await task();
@@ -172,7 +177,19 @@ class SiteWorker {
     }
   }
 
-  async text(url, { retries = 3, retry404 = false } = {}) {
+  // Answers are kept for 10 minutes, so searching again or checking again soon
+  // after does not ask the site a second time.
+  async text(url, opts = {}) {
+    const key = new URL(url, this.origin).href;
+    const hit = this.cache.get(key);
+    if (!this.fresh && hit && Date.now() - hit.at < CACHE_MS) return hit.text;
+    const text = await this._text(url, opts);
+    this.cache.set(key, { at: Date.now(), text });
+    if (this.cache.size > 400) this.cache.delete(this.cache.keys().next().value);
+    return text;
+  }
+
+  async _text(url, { retries = 3, retry404 = false } = {}) {
     // After a site has refused pages of this kind several times in a row, ask it
     // again only after a pause, so the search moves on instead of waiting minutes.
     if (retry404 && Date.now() < (this.cooldownUntil || 0)) throw new HttpError(429, url);

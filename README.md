@@ -3,8 +3,8 @@
 A Windows desktop app that finds the cheapest adult movie tickets near a zip code.
 
 1. Fandango supplies the list of movies, posters, and language versions (for example Jailer 2 in Telugu or Tamil).
-2. You pick a version and enter a zip code. The app lists the 10 closest theaters that show that version in the next 7 days, and you tick the theaters you would go to. It uses Fandango's per-movie list first; when that gives fewer than 10 (it stops near 15 miles in busy cities), it also reads Fandango's full listing, which reaches about 50 miles. The ticked theaters are remembered for that zip code.
-3. For the ticked theaters, the app reads the schedule and the ticket price on each theater chain's own website, for every showtime in those days.
+2. You pick a version, enter a zip code, and pick dates on a four-week calendar that starts on this week's Sunday. Days that have passed, and days with no showtimes of the movie near the zip code (from Fandango's own date list), are grayed out. The app then lists the 10 closest theaters that show that version on those dates, and you tick the theaters you would go to. It uses Fandango's per-movie list first; when that gives fewer than 10 (it stops near 15 miles in busy cities), it also reads Fandango's full listing, which reaches about 50 miles. The ticked theaters are remembered for that zip code.
+3. For the ticked theaters, the app reads the schedule and the ticket price on each theater chain's own website, for every showtime on the picked dates.
 4. It shows the adult price before tax and online fees, with a link to that exact showtime on the theater's site.
 
 ## Where each price comes from
@@ -28,9 +28,20 @@ Press the bookmark on any showtime to save it. Saved showtimes appear on the hom
   - Regal: the schedule says if the showtime is still on sale; the ticket list gives the price; Fandango's seat page gives the seats left.
 - Each one shows: available (with seats left), almost full, sold out, no longer listed, or no longer on sale. A price change since it was saved is shown too.
 - A showtime is removed automatically once its start time passes.
-- If the window is not in front when a check finds a problem, Windows shows a notification.
+- Problems found by these checks show on the Saved screen and in a message in the app.
 
-Each site gets one hidden browser tab. Requests wait for each other: Cinemark gets one page every 4.5 seconds, because it refuses more than about 20 a minute. After several refusals in a row, the app pauses Cinemark seat pages for 5 minutes. Finding the theaters takes about 3 seconds, or about 25 seconds when the full listing is needed. Pricing takes about 30 to 60 seconds per theater.
+Each site gets one hidden browser tab. To stay well within what the sites allow, the app:
+
+- sends one request at a time per site, with a pause between requests that varies a little (Cinemark: about 4.5 seconds),
+- keeps each answer for 10 minutes, so searching again soon does not ask the sites again (checks of saved showtimes always ask again),
+- reads only the picked dates and the ticked theaters,
+- waits and then pauses a site that keeps refusing, and falls back to Fandango's price for those showtimes.
+
+The sites decide their own limits, so this lowers the chance of being refused but cannot rule it out.
+
+One Windows notification appears when a search finishes and the window is not in front. Nothing else sends notifications.
+
+Cinemark refuses more than about 20 pages a minute; after several refusals in a row, the app pauses Cinemark seat pages for 5 minutes. Finding the theaters takes about 3 seconds, or about 25 seconds when the full listing is needed. Pricing takes about 30 to 60 seconds per theater.
 
 If a site shows a "verify you are human" check that does not clear by itself, the app shows that site's window so you can complete it. The app does not click it.
 
@@ -44,6 +55,7 @@ npm run selftest -- --zip=10001 --movie="Jailer 2" --lang=Telugu --theatersOnly 
 npm run selftest -- --zip=90045 --movie="Jailer 2" --lang=Telugu --recheck   # also checks one showtime per theater again, as saved showtimes are
 npm run icon                   # redraw build/icon.png and build/icon.ico
 npm run pack                   # build dist/Ticket Scout-win32-x64/Ticket Scout.exe
+npm run install-app            # build, copy to %LOCALAPPDATA%ProgramsTicket Scout, and update the Desktop and Start menu shortcuts (close the app first)
 ```
 
 Settings and the last movie lists are saved in `%APPDATA%\Ticket Scout\ticket-scout.json`. Movie lists are kept for 3 hours.

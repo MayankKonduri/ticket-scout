@@ -6,7 +6,7 @@ const $zipText = document.getElementById('zipText');
 const $toast = document.getElementById('toast');
 
 const state = {
-  settings: { zip: '', theaters: 6, days: 7 },
+  settings: { zip: '' },
   catalog: null,
   catalogError: null,
   catalogLoading: false,
@@ -114,6 +114,34 @@ function dayLabel(local, long) {
   if (diff === 1) return `Tomorrow · ${base}`;
   return base;
 }
+function isoDate(d) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function addDays(iso, n) {
+  const d = new Date(`${iso}T12:00:00`);
+  d.setDate(d.getDate() + n);
+  return isoDate(d);
+}
+const fmtDate = (iso, o) => new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', o);
+
+// "Fri, Oct 16 – Sun, Oct 18" for a run of days, "Oct 16, 18, 20 · Nov 2" otherwise.
+function datesSummary(list) {
+  const ds = [...list].sort();
+  if (!ds.length) return '';
+  const long = { weekday: 'short', month: 'short', day: 'numeric' };
+  if (ds.length === 1) return fmtDate(ds[0], long);
+  if (ds.every((d, i) => i === 0 || addDays(ds[i - 1], 1) === d)) return `${fmtDate(ds[0], long)} – ${fmtDate(ds[ds.length - 1], long)}`;
+  if (ds.length > 8) return `${ds.length} dates, ${fmtDate(ds[0], { month: 'short', day: 'numeric' })} – ${fmtDate(ds[ds.length - 1], { month: 'short', day: 'numeric' })}`;
+  const byMonth = new Map();
+  for (const d of ds) {
+    const m = fmtDate(d, { month: 'short' });
+    if (!byMonth.has(m)) byMonth.set(m, []);
+    byMonth.get(m).push(Number(d.slice(8)));
+  }
+  return [...byMonth].map(([m, days]) => `${m} ${days.join(', ')}`).join(' · ');
+}
+
 function timeLabel(local) {
   const [hh, mm] = local.slice(11, 16).split(':').map(Number);
   const ap = hh >= 12 ? 'PM' : 'AM';
@@ -194,6 +222,11 @@ async function setZip(zip) {
 
 /* ---------- catalog ---------- */
 
+function catalogLine(step) {
+  if (!step) return `Finding what's playing near ${state.settings.zip}…`;
+  return `Finding what's playing near ${state.settings.zip} · ${Math.round((100 * step.step) / step.total)}%`;
+}
+
 async function loadCatalog(force) {
   if (!state.settings.zip) { render(); return; }
   state.catalogLoading = true;
@@ -266,7 +299,7 @@ function renderHome() {
   if (state.catalogLoading) {
     const step = state.catalogStep;
     wrap.append(h('div', { class: 'loading-line' }, h('div', { class: 'spinner' }),
-      step ? `Reading Fandango listings for ${step.date} (${step.step} of ${step.total})…` : 'Opening Fandango…'));
+      catalogLine(step)));
     const grid = h('div', { class: 'grid' });
     for (let i = 0; i < 14; i++) {
       grid.append(h('div', {}, h('div', { class: 'poster skeleton' }), h('div', { class: 'sk-line skeleton', style: 'width:80%' }), h('div', { class: 'sk-line skeleton', style: 'width:45%' })));
@@ -333,7 +366,11 @@ function openSheet(movie) {
   const variants = [...movie.variants].sort((a, b) =>
     (state.lang !== 'All' ? (b.lang === state.lang) - (a.lang === state.lang) : 0) || b.theaters - a.theaters);
   let pick = variants[0];
-  let days = state.settings.days || 7;
+  let dates = new Set();
+  let avail = null;
+  let availFor = null;
+  let availError = null;
+  let drawCal = () => {};
   let zip = state.settings.zip;
   let step = 'version';
   let found = null;
@@ -380,24 +417,99 @@ function openSheet(movie) {
     };
     drawVariants();
     const zipInput = h('input', { value: zip, maxlength: 5, inputmode: 'numeric' });
-    zipInput.addEventListener('input', () => { zip = zipInput.value.trim(); });
+    zipInput.addEventListener('input', () => {
+      zip = zipInput.value.trim();
+      if (/^\d{5}$/.test(zip) && zip !== availFor) loadDates();
+    });
     zipInput.addEventListener('keydown', e => { if (e.key === 'Enter') findTheaters(zipInput); });
-    const seg = h('div', { class: 'seg' });
-    const drawSeg = () => {
-      seg.innerHTML = '';
-      for (const d of [3, 5, 7]) seg.append(h('button', { class: d === days ? 'on' : '', onclick: () => { days = d; drawSeg(); } }, `${d} days`));
+    const calHost = h('div', {});
+    const goBtn = h('button', { class: 'btn primary go', onclick: () => findTheaters(zipInput) }, 'Find theaters', icon('arrow'));
+    drawCal = () => {
+      calHost.replaceChildren(calendar());
+      goBtn.disabled = dates.size === 0;
     };
-    drawSeg();
     body.append(...head(),
       h('div', { class: 'label' }, 'Choose a version'),
       variantBox,
-      h('div', { class: 'label' }, 'Where and when'),
-      h('div', { class: 'opts two' },
-        h('label', { class: 'field' }, h('small', {}, 'Zip code'), zipInput),
-        h('div', { class: 'field' }, h('small', {}, 'Starting today'), seg)),
+      h('div', { class: 'where-when' },
+        h('div', {}, h('div', { class: 'label' }, 'Where'), h('label', { class: 'field' }, h('small', {}, 'Zip code'), zipInput)),
+        h('div', {}, h('div', { class: 'label' }, 'When'), calHost)),
       h('div', { class: 'go-row' },
         h('p', {}, 'Next, pick from the 10 closest theaters that show this version. Ticket Scout then checks each one\'s own website (Cinemark, AMC, Regal).'),
-        h('button', { class: 'btn primary go', onclick: () => findTheaters(zipInput) }, 'Find theaters', icon('arrow'))));
+        goBtn));
+    drawCal();
+    if (zip !== availFor) loadDates();
+  }
+
+  // Four weeks from this week's Sunday. Days that have passed, and days with no
+  // showtimes of this movie near the zip code, are grayed out.
+  function calendar() {
+    const today = isoDate(new Date());
+    const sunday = new Date();
+    sunday.setHours(12, 0, 0, 0);
+    sunday.setDate(sunday.getDate() - sunday.getDay());
+    const first = isoDate(sunday);
+    const cells = Array.from({ length: 28 }, (_, i) => addDays(first, i));
+    const last = cells[cells.length - 1];
+    const known = !!avail;
+    const pickable = cells.filter(d => d >= today && (known ? avail.has(d) : !!availError));
+    const nextWeek = pickable.filter(d => d <= addDays(today, 6));
+    const grid = h('div', { class: 'cal-grid' }, ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(w => h('div', { class: 'cal-dow' }, w)));
+    for (const d of cells) {
+      const past = d < today;
+      const waiting = !past && !known && !availError;
+      const off = !past && known && !avail.has(d);
+      const on = dates.has(d);
+      const n = Number(d.slice(8));
+      grid.append(h('button', {
+        class: ['cal-day', past && 'past', off && 'off', waiting && 'waiting', on && 'on', d === today && 'today'].filter(Boolean).join(' '),
+        disabled: past || off || waiting,
+        title: past ? 'Already passed' : off ? `No showtimes near ${zip}` : fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' }),
+        onclick: () => {
+          if (dates.has(d)) dates.delete(d); else dates.add(d);
+          drawCal();
+        },
+      }, h('small', {}, n === 1 || d === first ? fmtDate(d, { month: 'short' }) : (d === today ? 'Today' : '')), h('span', {}, n)));
+    }
+    let note = 'Loading the dates with showtimes…';
+    if (availError) note = 'Could not load the dates, so none are grayed out';
+    else if (known) note = `${pickable.length} of the next ${cells.filter(d => d >= today).length} days have showtimes near ${zip}`;
+    return h('div', { class: 'cal' },
+      h('div', { class: 'cal-head' },
+        h('b', {}, `${fmtDate(first, { month: 'short', day: 'numeric' })} – ${fmtDate(last, { month: 'short', day: 'numeric', year: 'numeric' })}`),
+        h('span', {}, note)),
+      grid,
+      h('div', { class: 'cal-tools' },
+        h('span', {}, dates.size ? `${dates.size} date${dates.size > 1 ? 's' : ''} picked: ${datesSummary(dates)}` : 'Pick one or more dates'),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'link', disabled: !pickable.length, onclick: () => { dates = new Set(nextWeek); drawCal(); } }, 'Next 7 days'),
+        h('button', { class: 'link', disabled: !pickable.length, onclick: () => { dates = new Set(pickable); drawCal(); } }, 'All 4 weeks'),
+        h('button', { class: 'link', onclick: () => { dates = new Set(); drawCal(); } }, 'Clear')));
+  }
+
+  // Asks Fandango which dates have showtimes near the zip code. The first time, the
+  // dates with showtimes in the next 7 days are picked.
+  async function loadDates() {
+    const z = zip;
+    availFor = z;
+    avail = null;
+    availError = null;
+    drawCal();
+    try {
+      const list = await scout.movieDates({ id: movie.id, title: movie.title, slug: movie.slug }, z);
+      if (availFor !== z) return;
+      avail = new Set(list);
+    } catch (err) {
+      if (availFor !== z) return;
+      availError = err.message || 'error';
+    }
+    const today = isoDate(new Date());
+    if (avail) dates = new Set([...dates].filter(d => avail.has(d)));
+    if (!dates.size) {
+      const week = Array.from({ length: 7 }, (_, i) => addDays(today, i));
+      dates = new Set(avail ? week.filter(d => avail.has(d)) : week);
+    }
+    drawCal();
   }
 
   async function findTheaters(zipInput) {
@@ -406,16 +518,16 @@ function openSheet(movie) {
       zipInput.parentElement.style.borderColor = 'var(--red)';
       return;
     }
-    state.settings = await scout.setSettings({ days });
+    if (!dates.size) return;
     step = 'theaters';
     found = null;
-    loading = { stage: 'near', index: 0, count: days, found: 0 };
+    loading = { stage: 'near', index: 0, count: dates.size, found: 0 };
     drawTheaters();
     const mine = ++token;
     let res;
     try {
       res = await scout.findTheaters({
-        movie: { id: movie.id, title: movie.title }, variant: { lang: pick.lang, format: pick.format, key: pick.key }, zip, days,
+        movie: { id: movie.id, title: movie.title }, variant: { lang: pick.lang, format: pick.format, key: pick.key }, zip, dates: [...dates].sort(),
       });
     } catch (err) {
       res = { id: null, theaters: [], error: err.message };
@@ -436,7 +548,7 @@ function openSheet(movie) {
       h('h2', {}, cleanTitle(movie.title)),
       h('div', { class: 'facts' },
         h('span', { class: 'pill' }, h('i', { style: `background:${langColor(pick.lang)}` }), pick.lang),
-        h('span', {}, pick.format), h('span', {}, `near ${zip}`), h('span', {}, `next ${days} days`)));
+        h('span', {}, pick.format), h('span', {}, `near ${zip}`), h('span', {}, datesSummary(dates))));
 
     if (loading) {
       const near = loading.stage !== 'far';
@@ -446,7 +558,7 @@ function openSheet(movie) {
           h('b', {}, near ? `Finding theaters near ${zip} that show ${title}` : 'Looking farther out for more theaters')),
         h('div', { class: 'bar busy' }, h('span', { style: `width:${pct.toFixed(1)}%` })),
         h('div', { class: 'pl-sub' }, loading.date
-          ? `${near ? 'Checking Fandango for' : 'Reading Fandango\'s full listing for'} ${dayLabel(`${loading.date}T12:00`)} (${loading.index} of ${loading.count}) · ${loading.found || 0} found so far`
+          ? `${near ? 'Checking' : 'Looking farther out on'} ${fmtDate(loading.date, { weekday: 'long', month: 'short', day: 'numeric' })} · date ${loading.index} of ${loading.count} · ${loading.found || 0} theater${loading.found === 1 ? '' : 's'} found so far`
           : 'Opening Fandango…')));
       const sk = h('div', { class: 'pick-list' });
       for (let i = 0; i < 5; i++) sk.append(h('div', { class: 'pick-row skeleton', style: 'height:62px;border-color:transparent' }));
@@ -458,7 +570,7 @@ function openSheet(movie) {
       body.append(h('div', { class: 'state', style: 'padding:40px 10px' },
         h('div', { class: 'big-icon', html: ICON.film }),
         h('h2', {}, 'No theaters found'),
-        h('p', {}, found.error ? `Fandango did not answer: ${found.error}` : `No theater within about 50 miles of ${zip} shows ${title} in the next ${days} days.`),
+        h('p', {}, found.error ? `Fandango did not answer: ${found.error}` : `No theater within about 50 miles of ${zip} shows ${title} on ${datesSummary(dates)}.`),
         h('button', { class: 'btn', style: 'margin-top:12px', onclick: drawVersion }, icon('back'), 'Change version or zip')));
       return;
     }
@@ -495,7 +607,7 @@ function openSheet(movie) {
             const all = { ...(state.settings.pickedTheaters || {}), [zip]: [...picked] };
             state.settings = await scout.setSettings({ pickedTheaters: all });
             close();
-            startSearch(movie, pick, zip, days, found.id, [...picked]);
+            startSearch(movie, pick, zip, [...dates].sort(), found.id, [...picked]);
           },
         }, n ? `Find cheapest tickets at ${n} theater${n === 1 ? '' : 's'}` : 'Pick at least one theater', icon('arrow'))));
   }
@@ -513,18 +625,18 @@ function openSheet(movie) {
 
 /* ---------- search ---------- */
 
-async function startSearch(movie, variant, zip, days, discoveryId, theaterIds) {
+async function startSearch(movie, variant, zip, dates, discoveryId, theaterIds) {
   if (state.run && !state.run.finished) scout.cancelSearch(state.run.id);
   state.run = {
-    id: null, movie, variant, zip, days, discoveryId, theaterIds,
+    id: null, movie, variant, zip, dates, discoveryId, theaterIds,
     theaters: new Map(), order: [], rows: [], phase: 'price',
-    discover: { index: days, count: days }, done: 0, total: 0, started: Date.now(), finished: false,
+    discover: { index: dates.length, count: dates.length }, done: 0, total: 0, started: Date.now(), finished: false,
     activity: 'Opening the theaters\' websites…', message: '', warnings: [],
     view: 'price', filterTheater: 'all', filterTime: 'all',
   };
   state.view = 'search';
   render();
-  state.run.id = await scout.startSearch({ movie, variant, zip, days, discoveryId, theaterIds });
+  state.run.id = await scout.startSearch({ movie, variant, zip, dates, discoveryId, theaterIds });
 }
 
 let renderQueued = false;
@@ -576,7 +688,8 @@ function renderSearch() {
       h('div', { class: 'sub' },
         h('span', { class: 'pill' }, h('i', { style: `background:${langColor(run.variant.lang)}` }), run.variant.lang),
         h('span', { class: 'pill' }, run.variant.format),
-        h('span', {}, `${run.theaterIds.length} theater${run.theaterIds.length === 1 ? '' : 's'} near ${run.zip} · next ${run.days} days`))),
+        h('span', { class: 'sub-text' }, `${run.theaterIds.length} theater${run.theaterIds.length === 1 ? '' : 's'} near ${run.zip}`),
+        h('span', { class: 'sub-text' }, datesSummary(run.dates)))),
     h('div', { class: 'spacer' }),
     h('div', { id: 'srActions' })));
   wrap.append(h('div', { id: 'progressHost' }));
@@ -604,7 +717,7 @@ function updateActions(run) {
   if (!host || host.dataset.finished === String(run.finished)) return;
   host.dataset.finished = String(run.finished);
   host.replaceChildren(run.finished
-    ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, run.days, run.discoveryId, run.theaterIds) }, icon('refresh'), 'Search again')
+    ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, run.dates, run.discoveryId, run.theaterIds) }, icon('refresh'), 'Search again')
     : h('button', { class: 'btn', onclick: () => { scout.cancelSearch(run.id); run.finished = true; run.phase = 'done'; run.message = 'Search stopped.'; queueRender(); } }, 'Stop'));
 }
 
@@ -1120,7 +1233,7 @@ scout.onCatalogProgress(p => {
   state.catalogStep = p;
   if (state.view === 'home' && state.catalogLoading) {
     const line = document.querySelector('.loading-line');
-    if (line) line.lastChild.textContent = `Reading Fandango listings for ${p.date} (${p.step} of ${p.total})…`;
+    if (line) line.lastChild.textContent = catalogLine(p);
   }
 });
 scout.onNeedsHuman(({ site }) => toast(`${site} wants to confirm you are a person. A window opened — finish the check there and the search continues.`, 12000));
