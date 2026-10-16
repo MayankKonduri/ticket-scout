@@ -78,17 +78,17 @@ async function getCatalog(zip, force) {
 }
 
 function createWindow() {
-  nativeTheme.themeSource = 'dark';
+  nativeTheme.themeSource = 'light';
   mainWin = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 980,
     minHeight: 640,
-    backgroundColor: '#0a0b10',
+    backgroundColor: '#ffffff',
     title: 'Ticket Scout',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0a0b10', symbolColor: '#c9cdd8', height: 44 },
+    titleBarOverlay: { color: '#ffffff', symbolColor: '#111111', height: 44 },
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -353,6 +353,8 @@ app.whenReady().then(async () => {
   }
   createWindow();
   if (args.shot) {
+    // Page messages go to the console, so a scripted check can report back.
+    mainWin.webContents.on('console-message', (e, _level, message) => console.log('[page]', message ?? e.message));
     // Saves a picture of the window for a visual check, then quits. --run runs a
     // line of page script first, for example to open a movie.
     const script = args.runFile ? fs.readFileSync(String(args.runFile), 'utf8') : args.run;

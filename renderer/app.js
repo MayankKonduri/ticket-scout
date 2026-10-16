@@ -58,27 +58,28 @@ const ICON = {
 };
 const icon = (name, cls) => h('span', { class: cls || 'ic', html: ICON[name], style: 'display:inline-flex' });
 
+// Flat, bright colors that carry white text. Red stays for the app's own accents.
 const LANG_COLORS = {
-  Telugu: '#ffa63d', Tamil: '#ff5d73', Hindi: '#a78bfa', Malayalam: '#34d399', Kannada: '#facc15',
-  Punjabi: '#fb923c', Marathi: '#f472b6', Bengali: '#2dd4bf', English: '#60a5fa', Spanish: '#f9a8d4',
-  Korean: '#93c5fd', Japanese: '#fda4af', Mandarin: '#fcd34d', Cantonese: '#fde68a',
+  Telugu: '#ff6b00', Tamil: '#d6006f', Hindi: '#6a2cff', Malayalam: '#00a651', Kannada: '#c79100',
+  Punjabi: '#ff3d00', Marathi: '#ad1457', Bengali: '#00897b', English: '#0057ff', Spanish: '#00a3a3',
+  Korean: '#3949ab', Japanese: '#8e24aa', Mandarin: '#ef6c00', Cantonese: '#6d4c41', Arabic: '#2e7d32',
 };
 function langColor(lang) {
   if (LANG_COLORS[lang]) return LANG_COLORS[lang];
   let x = 0;
   for (const c of lang) x = (x * 31 + c.charCodeAt(0)) % 360;
-  return `hsl(${x} 75% 68%)`;
+  return `hsl(${x} 80% 40%)`;
 }
 
 const CHAIN_STYLE = {
-  'Cinemark.com': { bg: '#c8102e', text: 'CINEMARK' },
-  'AMCTheatres.com': { bg: '#1f1f1f', text: 'AMC', border: '#e4002b' },
-  'RegMovies.com': { bg: '#a57c1b', text: 'REGAL' },
+  'Cinemark.com': { bg: '#e21836', text: 'CINEMARK' },
+  'AMCTheatres.com': { bg: '#111111', text: 'AMC' },
+  'RegMovies.com': { bg: '#b8860b', text: 'REGAL' },
   Fandango: { bg: '#ff6a13', text: 'FANDANGO' },
 };
 function chainTag(site) {
   const s = CHAIN_STYLE[site] || CHAIN_STYLE.Fandango;
-  return h('span', { class: 'chain-tag', style: `background:${s.bg};${s.border ? `box-shadow:inset 0 0 0 1px ${s.border}` : ''}` }, s.text);
+  return h('span', { class: 'chain-tag', style: `background:${s.bg}` }, s.text);
 }
 // Where a price came from. Fallback prices are labeled "Fandango (incl. tax) · …".
 function siteName(source) {
@@ -142,7 +143,7 @@ function posterEl(movie, cls = 'poster') {
     for (const c of movie.title) hue = (hue * 17 + c.charCodeAt(0)) % 360;
     wrap.append(h('div', {
       class: 'fallback-poster',
-      style: `background:linear-gradient(160deg,hsl(${hue} 55% 32%),hsl(${(hue + 50) % 360} 60% 14%))`,
+      style: `background:hsl(${hue} 70% 36%)`,
     }, cleanTitle(movie.title)));
   };
   if (movie.poster) {
@@ -167,7 +168,7 @@ function openZipPopover() {
   const input = h('input', { value: state.settings.zip || '', maxlength: 5, inputmode: 'numeric', placeholder: 'Zip code' });
   const save = async () => {
     const z = input.value.trim();
-    if (!/^\d{5}$/.test(z)) { input.focus(); input.style.borderColor = 'var(--bad)'; return; }
+    if (!/^\d{5}$/.test(z)) { input.focus(); input.style.borderColor = 'var(--red)'; return; }
     pop.remove();
     await setZip(z);
   };
@@ -315,8 +316,8 @@ function renderGridOnly() {
         const p = posterEl(m);
         p.append(h('span', { class: 'count' }, `${m.theaters} ${m.theaters === 1 ? 'theater' : 'theaters'}`));
         p.append(h('div', { class: 'badges' }, shown.slice(0, 3).map(l =>
-          h('span', { class: 'lang-badge' }, h('i', { style: `background:${langColor(l)}` }), l)),
-        shown.length > 3 ? h('span', { class: 'lang-badge' }, `+${shown.length - 3}`) : null));
+          h('span', { class: 'lang-badge', style: `background:${langColor(l)}` }, l)),
+        shown.length > 3 ? h('span', { class: 'lang-badge', style: 'background:#111' }, `+${shown.length - 3}`) : null));
         return p;
       })(),
       h('h3', { title: cleanTitle(m.title) }, cleanTitle(m.title)),
@@ -402,7 +403,7 @@ function openSheet(movie) {
   async function findTheaters(zipInput) {
     if (!/^\d{5}$/.test(zip)) {
       zipInput.focus();
-      zipInput.parentElement.style.borderColor = 'var(--bad)';
+      zipInput.parentElement.style.borderColor = 'var(--red)';
       return;
     }
     state.settings = await scout.setSettings({ days });
@@ -583,62 +584,83 @@ function renderSearch() {
   return wrap;
 }
 
+// The search screen changes in place. The progress panel is built once and only
+// its numbers and status lines are updated; result rows are kept per showtime
+// and reused, so rows already on screen are not torn down and drawn again.
 function renderSearchParts() {
   const run = state.run;
   if (!run) return;
-  const actions = document.getElementById('srActions');
-  if (actions) {
-    actions.innerHTML = '';
-    actions.append(run.finished
-      ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, run.days, run.discoveryId, run.theaterIds) }, icon('refresh'), 'Search again')
-      : h('button', { class: 'btn', onclick: () => { scout.cancelSearch(run.id); run.finished = true; run.phase = 'done'; run.message = 'Search stopped.'; queueRender(); } }, 'Stop'));
-  }
-  const ph = document.getElementById('progressHost');
-  if (ph) { ph.innerHTML = ''; ph.append(progressPanel(run)); }
-  const rh = document.getElementById('resultsHost');
-  if (rh) { rh.innerHTML = ''; rh.append(resultsPanel(run)); }
+  updateActions(run);
+  updateProgress(run);
+  updateResults(run);
 }
 
-function progressPanel(run) {
-  const order = ['discover', 'price', 'done'];
-  const at = run.finished ? 3 : order.indexOf(run.phase);
-  const stepEl = (i, label) => h('div', { class: `step ${i === at ? 'active' : i < at ? 'done' : ''}` },
-    h('span', { class: 'ix', html: i < at ? ICON.check : String(i + 1) }), label);
-  let pct = 0;
-  if (run.phase === 'discover') pct = 12 * (run.discover.index / Math.max(1, run.discover.count));
-  else if (run.phase === 'price') pct = run.total ? 12 + 88 * (run.done / run.total) : 12;
-  else pct = 100;
-  const secs = Math.round(((run.finished ? run.endedAt || Date.now() : Date.now()) - run.started) / 1000);
-  if (run.finished && !run.endedAt) run.endedAt = Date.now();
-  let count = `${run.rows.length} prices found`;
-  if (!run.finished && run.phase === 'discover') count = `Fandango day ${run.discover.index} of ${run.discover.count}`;
-  else if (!run.finished && run.phase === 'price') count = run.total ? `${run.done} of ${run.total} showtimes priced` : 'Reading schedules';
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
 
-  const panel = h('div', { class: 'panel progress-panel' },
-    h('div', { class: 'steps' },
-      stepEl(0, 'Pick theaters'), h('span', { class: 'step-sep' }),
-      stepEl(1, 'Check each theater\'s website'), h('span', { class: 'step-sep' }),
-      stepEl(2, 'Done')),
-    h('div', { class: `bar ${run.finished ? '' : 'busy'}` }, h('span', { style: `width:${pct.toFixed(1)}%` })),
-    h('div', { class: 'prog-meta' },
-      h('span', { class: 'activity' }, run.finished ? '' : h('span', { class: 'spinner', style: 'display:inline-block;vertical-align:-3px;margin-right:8px;width:13px;height:13px' }), run.activity || ''),
-      h('span', {}, `${count} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`)));
+function updateActions(run) {
+  const host = document.getElementById('srActions');
+  if (!host || host.dataset.finished === String(run.finished)) return;
+  host.dataset.finished = String(run.finished);
+  host.replaceChildren(run.finished
+    ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, run.days, run.discoveryId, run.theaterIds) }, icon('refresh'), 'Search again')
+    : h('button', { class: 'btn', onclick: () => { scout.cancelSearch(run.id); run.finished = true; run.phase = 'done'; run.message = 'Search stopped.'; queueRender(); } }, 'Stop'));
+}
 
-  if (run.order.length) {
-    const list = h('div', { class: 'theaters' });
-    for (const key of run.order) {
-      const t = run.theaters.get(key);
-      const cls = t.status === 'done' ? 'done' : t.status === 'failed' ? 'failed' : t.status === 'queued' ? '' : 'busy';
-      list.append(h('div', { class: 'th-row' },
-        h('span', { class: `status-dot ${cls}` }),
-        chainTag(t.chain),
-        h('div', { class: 'th-main' },
-          h('div', { class: 'th-name', title: t.address || '' }, t.name),
-          h('div', { class: 'th-note' }, `${t.distance != null ? `${Number(t.distance).toFixed(1)} mi · ` : ''}${t.note || ''}`))));
-    }
-    panel.append(list);
+function updateProgress(run) {
+  const host = document.getElementById('progressHost');
+  if (!host) return;
+  let ui = host._ui;
+  if (!ui) {
+    ui = { rows: new Map(), at: null };
+    ui.steps = h('div', { class: 'steps' });
+    ui.fill = h('span');
+    ui.bar = h('div', { class: 'bar' }, ui.fill);
+    ui.spin = h('span', { class: 'spinner sm' });
+    ui.activity = h('span', {});
+    ui.count = h('span', { class: 'count' });
+    ui.list = h('div', { class: 'theaters' });
+    host.replaceChildren(h('div', { class: 'panel progress-panel' },
+      ui.steps, ui.bar,
+      h('div', { class: 'prog-meta' }, h('span', { class: 'activity' }, ui.spin, ui.activity), ui.count),
+      ui.list));
+    host._ui = ui;
   }
-  return panel;
+  const at = run.finished ? 3 : ['discover', 'price', 'done'].indexOf(run.phase);
+  if (ui.at !== at) {
+    ui.at = at;
+    const stepEl = (i, label) => h('div', { class: `step ${i === at ? 'active' : i < at ? 'done' : ''}` },
+      h('span', { class: 'ix', html: i < at ? ICON.check : String(i + 1) }), label);
+    ui.steps.replaceChildren(stepEl(0, 'Pick theaters'), h('span', { class: 'step-sep' }),
+      stepEl(1, 'Check each theater\'s website'), h('span', { class: 'step-sep' }), stepEl(2, 'Done'));
+  }
+  let pct = 100;
+  if (!run.finished && run.phase === 'price') pct = run.total ? 8 + 92 * (run.done / run.total) : 8;
+  ui.fill.style.width = `${pct.toFixed(1)}%`;
+  ui.bar.classList.toggle('busy', !run.finished);
+  ui.spin.style.display = run.finished ? 'none' : '';
+  if (run.finished && !run.endedAt) run.endedAt = Date.now();
+  const secs = Math.round(((run.endedAt || Date.now()) - run.started) / 1000);
+  let count = `${run.rows.length} prices found`;
+  if (!run.finished && run.phase === 'price') count = run.total ? `${run.done} of ${run.total} showtimes priced` : 'Reading schedules';
+  setText(ui.activity, run.activity || '');
+  setText(ui.count, `${count} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`);
+
+  for (const key of run.order) {
+    const t = run.theaters.get(key);
+    let r = ui.rows.get(key);
+    if (!r) {
+      r = { dot: h('span', { class: 'status-dot' }), note: h('div', { class: 'th-note' }) };
+      r.el = h('div', { class: 'th-row' }, r.dot, chainTag(t.chain),
+        h('div', { class: 'th-main' }, h('div', { class: 'th-name', title: t.address || '' }, t.name), r.note));
+      ui.rows.set(key, r);
+      ui.list.append(r.el);
+    }
+    const cls = t.status === 'done' ? 'done' : t.status === 'failed' ? 'failed' : t.status === 'queued' ? '' : 'busy';
+    if (r.dot.className !== `status-dot ${cls}`) r.dot.className = `status-dot ${cls}`;
+    setText(r.note, `${t.distance != null ? `${Number(t.distance).toFixed(1)} mi · ` : ''}${t.note || ''}`);
+  }
 }
 
 function filteredRows(run) {
@@ -652,109 +674,163 @@ function copyRow(r) {
   navigator.clipboard.writeText(text).then(() => toast('Copied the showtime details.'), () => toast('Could not copy.'));
 }
 
-function resultsPanel(run) {
-  const wrap = h('div', {});
-  if (!run.rows.length) {
-    if (run.finished) {
-      wrap.append(h('div', { class: 'state' }, h('div', { class: 'big-icon', html: ICON.film }),
-        h('h2', {}, 'No prices found'), h('p', {}, run.message || 'Try a different version, zip code or more theaters.')));
-    }
-    return wrap;
-  }
-  const open = run.rows.filter(r => !r.soldOut);
-  const sorted = [...(open.length ? open : run.rows)].sort((a, b) => sortPrice(a) - sortPrice(b) || a.utc.localeCompare(b.utc));
-  const best = sorted[0];
-  const sameCount = sorted.filter(r => sortPrice(r) === sortPrice(best)).length - 1;
-  const bestEvening = sorted.find(isEvening);
-
-  wrap.append(h('div', { class: 'best' },
-    h('div', {},
+function bestCard(run, best, sameCount, bestEvening) {
+  return h('div', { class: 'best' },
+    h('div', { class: 'best-price' },
       h('div', { class: 'tag' }, run.finished ? 'Cheapest ticket' : 'Cheapest so far'),
       h('div', { class: 'price' }, h('small', {}, '$'), Number(sortPrice(best)).toFixed(2)),
       h('div', { class: 'withtax' }, best.beforeTax != null ? `before tax · ${best.withTax != null ? `${money(best.withTax)} with tax` : 'plus tax'}` : 'includes tax (Fandango price)')),
-    h('div', {},
+    h('div', { class: 'best-info' },
       h('div', { class: 'what' }, `${dayLabel(best.local, true)} · ${timeLabel(best.local)}`),
       h('div', { class: 'where' }, `${best.theater}${best.distance != null ? ` · ${Number(best.distance).toFixed(1)} mi` : ''}`),
-      h('div', { class: 'kind', style: 'display:flex;gap:6px;margin-top:10px;flex-wrap:wrap' },
+      h('div', { class: 'kind' },
         h('span', { class: `ticket-type ${isDeal(best.label) ? 'deal' : ''}` }, best.label),
         h('span', { class: 'fmt-tag' }, `${best.lang} · ${best.formatLabel || best.format}`),
         h('span', { class: 'fmt-tag' }, `Price from ${siteName(best.source)}`)),
       h('div', { class: 'also' },
         sameCount > 0 ? `${sameCount} more showtime${sameCount > 1 ? 's' : ''} at this price. ` : '',
         bestEvening && bestEvening !== best && !isEvening(best) ? `Cheapest at 5 PM or later: ${money(sortPrice(bestEvening))} on ${dayLabel(bestEvening.local)} ${timeLabel(bestEvening.local)} at ${bestEvening.theater}.` : '')),
-    h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+    h('div', { class: 'best-actions' },
       h('button', { class: 'btn primary', onclick: () => scout.open(best.buyUrl) }, `Open on ${siteOfUrl(best.buyUrl)}`, icon('external')),
       h('div', { style: 'display:flex;gap:8px' },
         saveButton(best, true),
-        h('button', { class: 'btn ghost', style: 'flex:1', onclick: () => copyRow(best) }, icon('copy'), 'Copy')))));
+        h('button', { class: 'btn', style: 'flex:1', onclick: () => copyRow(best) }, icon('copy'), 'Copy'))));
+}
 
+function toolsBar(run) {
   const theaterSel = h('select', { class: 'btn small' }, h('option', { value: 'all' }, 'All theaters'),
     run.order.map(k => h('option', { value: k }, run.theaters.get(k).name)));
   theaterSel.value = run.filterTheater;
   theaterSel.addEventListener('change', () => { run.filterTheater = theaterSel.value; queueRender(); });
-  const timeTabs = h('div', { class: 'tabs' },
-    [['all', 'Any time'], ['matinee', 'Before 5 PM'], ['evening', '5 PM & later']].map(([k, l]) =>
-      h('button', { class: run.filterTime === k ? 'on' : '', onclick: () => { run.filterTime = k; queueRender(); } }, l)));
-  const viewTabs = h('div', { class: 'tabs' },
-    [['price', 'By price'], ['day', 'By day']].map(([k, l]) =>
-      h('button', { class: run.view === k ? 'on' : '', onclick: () => { run.view = k; queueRender(); } }, l)));
-  wrap.append(h('div', { class: 'res-tools' }, viewTabs, timeTabs, h('span', { class: 'grow' }), theaterSel));
+  const tabs = (items, cur, set) => h('div', { class: 'tabs' },
+    items.map(([k, l]) => h('button', { class: cur === k ? 'on' : '', onclick: () => { set(k); queueRender(); } }, l)));
+  return h('div', { class: 'res-tools' },
+    tabs([['price', 'By price'], ['day', 'By day']], run.view, k => { run.view = k; }),
+    tabs([['all', 'Any time'], ['matinee', 'Before 5 PM'], ['evening', '5 PM & later']], run.filterTime, k => { run.filterTime = k; }),
+    h('span', { class: 'grow' }), theaterSel);
+}
+
+function resultRow(r, cheapest) {
+  return h('div', { class: `row ${r.soldOut ? 'sold' : ''}` },
+    h('div', { class: `p ${cheapest ? 'cheapest' : ''}` }, money(sortPrice(r)),
+      h('small', {}, r.beforeTax != null ? (r.withTax != null ? `${money(r.withTax)} w/ tax` : 'before tax') : 'incl. tax')),
+    h('div', { class: 'when' }, h('b', {}, dayLabel(r.local)), h('span', {}, timeLabel(r.local))),
+    h('div', { class: 'where' }, h('b', { title: r.address || '' }, r.theater),
+      h('span', {}, `${r.distance != null ? `${Number(r.distance).toFixed(1)} mi · ` : ''}price from ${siteName(r.source)}${r.seatsLeft != null ? ` · ${r.seatsLeft} seats left` : ''}${r.soldOut ? ' · sold out' : ''}`)),
+    h('div', { class: 'kind' },
+      h('span', { class: `ticket-type ${isDeal(r.label) ? 'deal' : ''}` }, r.label),
+      h('span', { class: 'fmt-tag' }, r.formatLabel || r.format)),
+    h('div', { class: 'row-actions' },
+      saveButton(r),
+      h('button', { class: 'btn small square', title: 'Copy details', onclick: () => copyRow(r), html: ICON.copy }),
+      h('button', { class: 'btn small open-btn', onclick: () => scout.open(r.buyUrl) }, 'Open', icon('external'))));
+}
+
+function daysView(rows) {
+  const byDay = new Map();
+  for (const r of rows) {
+    const d = r.local.slice(0, 10);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(r);
+  }
+  const days = h('div', { class: 'days' });
+  for (const d of [...byDay.keys()].sort()) {
+    const list = byDay.get(d).sort((a, b) => a.utc.localeCompare(b.utc));
+    const dayMin = Math.min(...list.map(sortPrice));
+    days.append(h('div', { class: 'day' },
+      h('h4', {}, dayLabel(`${d}T12:00`, true)),
+      h('div', { class: 'dsub' }, `From ${money(dayMin)} · ${list.length} showtime${list.length > 1 ? 's' : ''}`),
+      list.map(r => h('div', { class: `slot ${sortPrice(r) === dayMin ? 'min' : ''}`, title: `${r.label} · open on ${siteOfUrl(r.buyUrl)}`, onclick: () => scout.open(r.buyUrl) },
+        h('span', { class: 't' }, timeLabel(r.local),
+          h('button', {
+            class: `slot-save ${isSaved(r.id) ? 'on' : ''}`, title: isSaved(r.id) ? 'Remove from Saved' : 'Save this showtime',
+            html: isSaved(r.id) ? ICON.bookmarked : ICON.bookmark, onclick: e => { e.stopPropagation(); toggleSave(r); },
+          })),
+        h('span', { class: 'sp' }, money(sortPrice(r))),
+        h('span', { class: 'w' }, `${r.theater.replace(/\s+and XD$/i, '')} · ${r.label}`)))));
+  }
+  return days;
+}
+
+function footnote(run) {
+  const usesFandango = run.rows.some(r => siteName(r.source) === 'Fandango');
+  const usesRegal = run.rows.some(r => siteName(r.source) === 'RegMovies.com');
+  return h('div', { class: 'footnote' },
+    h('div', {}, 'Prices are the adult ticket price each theater\'s own website gives for that showtime, before sales tax and online fees, with no membership or rewards discounts. "Open" goes straight to that showtime on the theater\'s site.'),
+    usesRegal ? h('div', {}, 'Regal reports its prices with tax included; the price shown here subtracts the tax Regal reports.') : null,
+    usesFandango ? h('div', { class: 'warn-line' }, 'Prices marked "from Fandango" include sales tax. They are used when a theater is not Cinemark, AMC or Regal, or when the theater\'s site was too busy to answer. "Open" still goes to the theater\'s own site where it can.') : null,
+    run.warnings.length ? h('div', { class: 'warn-line' }, `${run.warnings.length} step${run.warnings.length > 1 ? 's' : ''} had trouble: ${run.warnings.slice(-3).join(' · ')}`) : null);
+}
+
+// Replaces one part of the results only when what it shows has changed.
+function swapPart(ui, name, sig, build) {
+  if (ui.sigs[name] === sig) return;
+  ui.sigs[name] = sig;
+  const el = build();
+  ui[name].replaceWith(el);
+  ui[name] = el;
+}
+
+function updateResults(run) {
+  const host = document.getElementById('resultsHost');
+  if (!host) return;
+  const savedKey = state.saved.map(x => x.id).join('|');
+  const sig = [run.rows.length, run.view, run.filterTime, run.filterTheater, run.finished, run.order.length, run.warnings.length, savedKey].join('§');
+  if (host._sig === sig) return;
+  host._sig = sig;
+
+  if (!run.rows.length) {
+    host._ui = null;
+    host.replaceChildren(...(run.finished ? [h('div', { class: 'state' }, h('div', { class: 'big-icon', html: ICON.film }),
+      h('h2', {}, 'No prices found'), h('p', {}, run.message || 'Try a different version, zip code or theaters.'))] : []));
+    return;
+  }
+  let ui = host._ui;
+  if (!ui) {
+    ui = { best: h('div'), tools: h('div'), body: h('div'), foot: h('div'), rowEls: new Map(), sigs: {}, list: null };
+    host.replaceChildren(ui.best, ui.tools, ui.body, ui.foot);
+    host._ui = ui;
+  }
+
+  const open = run.rows.filter(r => !r.soldOut);
+  const sorted = [...(open.length ? open : run.rows)].sort((a, b) => sortPrice(a) - sortPrice(b) || a.utc.localeCompare(b.utc));
+  const best = sorted[0];
+  const sameCount = sorted.filter(r => sortPrice(r) === sortPrice(best)).length - 1;
+  const bestEvening = sorted.find(isEvening);
+  swapPart(ui, 'best', [best.id, sortPrice(best), isSaved(best.id), run.finished, sameCount, bestEvening && bestEvening.id].join('§'),
+    () => bestCard(run, best, sameCount, bestEvening));
+  swapPart(ui, 'tools', [run.view, run.filterTime, run.filterTheater, run.order.join(',')].join('§'), () => toolsBar(run));
 
   const rows = filteredRows(run);
   const minPrice = Math.min(...rows.map(sortPrice));
   if (run.view === 'price') {
-    const list = h('div', { class: 'list' });
+    if (!ui.list) {
+      ui.list = h('div', { class: 'list' });
+      ui.body.replaceChildren(ui.list);
+    }
     rows.sort((a, b) => sortPrice(a) - sortPrice(b) || a.utc.localeCompare(b.utc));
-    for (const r of rows.slice(0, 200)) {
-      list.append(h('div', { class: 'row', style: r.soldOut ? 'opacity:.5' : '' },
-        h('div', { class: `p ${sortPrice(r) === minPrice ? 'cheapest' : ''}` }, money(sortPrice(r)),
-          h('small', {}, r.beforeTax != null ? (r.withTax != null ? `${money(r.withTax)} w/ tax` : 'before tax') : 'incl. tax')),
-        h('div', { class: 'when' }, h('b', {}, dayLabel(r.local)), h('span', {}, timeLabel(r.local))),
-        h('div', { class: 'where' }, h('b', { title: r.address || '' }, r.theater),
-          h('span', {}, `${r.distance != null ? `${Number(r.distance).toFixed(1)} mi · ` : ''}price from ${siteName(r.source)}${r.seatsLeft != null ? ` · ${r.seatsLeft} seats left` : ''}${r.soldOut ? ' · sold out' : ''}`)),
-        h('div', { class: 'kind' },
-          h('span', { class: `ticket-type ${isDeal(r.label) ? 'deal' : ''}` }, r.label),
-          h('span', { class: 'fmt-tag' }, r.formatLabel || r.format)),
-        h('div', { style: 'display:flex;gap:6px' },
-          saveButton(r),
-          h('button', { class: 'btn small ghost', title: 'Copy details', onclick: () => copyRow(r), html: ICON.copy, style: 'width:34px;padding:0;justify-content:center' }),
-          h('button', { class: 'btn small open-btn', onclick: () => scout.open(r.buyUrl) }, 'Open', icon('external')))));
-    }
-    wrap.append(list);
+    const nodes = rows.slice(0, 200).map(r => {
+      const rsig = `${isSaved(r.id)}§${sortPrice(r) === minPrice}`;
+      let c = ui.rowEls.get(r.id);
+      if (!c || c.sig !== rsig) {
+        const el = resultRow(r, sortPrice(r) === minPrice);
+        if (!c) {
+          el.classList.add('fresh');
+          el.addEventListener('animationend', () => el.classList.remove('fresh'), { once: true });
+        }
+        c = { el, sig: rsig };
+        ui.rowEls.set(r.id, c);
+      }
+      return c.el;
+    });
+    const cur = ui.list.children;
+    if (cur.length !== nodes.length || nodes.some((n, i) => cur[i] !== n)) ui.list.replaceChildren(...nodes);
   } else {
-    const byDay = new Map();
-    for (const r of rows) {
-      const d = r.local.slice(0, 10);
-      if (!byDay.has(d)) byDay.set(d, []);
-      byDay.get(d).push(r);
-    }
-    const days = h('div', { class: 'days' });
-    for (const d of [...byDay.keys()].sort()) {
-      const list = byDay.get(d).sort((a, b) => a.utc.localeCompare(b.utc));
-      const dayMin = Math.min(...list.map(sortPrice));
-      days.append(h('div', { class: 'day' },
-        h('h4', {}, dayLabel(`${d}T12:00`, true)),
-        h('div', { class: 'dsub' }, `From ${money(dayMin)} · ${list.length} showtime${list.length > 1 ? 's' : ''}`),
-        list.map(r => h('div', { class: `slot ${sortPrice(r) === dayMin ? 'min' : ''}`, title: `${r.label} · open on ${siteOfUrl(r.buyUrl)}`, onclick: () => scout.open(r.buyUrl) },
-          h('span', { class: 't' }, timeLabel(r.local),
-            h('button', {
-              class: `slot-save ${isSaved(r.id) ? 'on' : ''}`, title: isSaved(r.id) ? 'Remove from Saved' : 'Save this showtime',
-              html: isSaved(r.id) ? ICON.bookmarked : ICON.bookmark, onclick: e => { e.stopPropagation(); toggleSave(r); },
-            })),
-          h('span', { class: 'sp' }, money(sortPrice(r))),
-          h('span', { class: 'w' }, `${r.theater.replace(/\s+and XD$/i, '')} · ${r.label}`)))));
-    }
-    wrap.append(days);
+    ui.list = null;
+    ui.body.replaceChildren(daysView(rows));
   }
-
-  const usesFandango = run.rows.some(r => siteName(r.source) === 'Fandango');
-  const usesRegal = run.rows.some(r => siteName(r.source) === 'RegMovies.com');
-  wrap.append(h('div', { class: 'footnote' },
-    h('div', {}, 'Prices are the adult ticket price each theater\'s own website gives for that showtime, before sales tax and online fees, with no membership or rewards discounts. "Open" goes straight to that showtime on the theater\'s site.'),
-    usesRegal ? h('div', {}, 'Regal reports its prices with tax included; the price shown here subtracts the tax Regal reports.') : null,
-    usesFandango ? h('div', { class: 'warn-line' }, 'Prices marked "from Fandango" include sales tax. They are used when a theater is not Cinemark, AMC or Regal, or when the theater\'s site was too busy to answer. "Open" still goes to the theater\'s own site where it can.') : null,
-    run.warnings.length ? h('div', { class: 'warn-line' }, `${run.warnings.length} step${run.warnings.length > 1 ? 's' : ''} had trouble: ${run.warnings.slice(-3).join(' · ')}`) : null));
-  return wrap;
+  swapPart(ui, 'foot', [run.rows.some(r => siteName(r.source) === 'Fandango'), run.rows.some(r => siteName(r.source) === 'RegMovies.com'), run.warnings.length].join('§'),
+    () => footnote(run));
 }
 
 /* ---------- saved showtimes ---------- */
@@ -807,10 +883,9 @@ async function toggleSave(row) {
 function saveButton(row, big) {
   const on = isSaved(row.id);
   return h('button', {
-    class: `btn ${big ? '' : 'small ghost'} save-btn ${on ? 'on' : ''}`,
+    class: `btn ${big ? '' : 'small square'} save-btn ${on ? 'on' : ''}`,
     title: on ? 'Remove from Saved' : 'Save this showtime',
     onclick: e => { e.stopPropagation(); toggleSave(row); },
-    style: big ? '' : 'width:34px;padding:0;justify-content:center',
   }, icon(on ? 'bookmarked' : 'bookmark'), big ? (on ? 'Saved' : 'Save') : null);
 }
 
@@ -888,8 +963,8 @@ function savedCard(item) {
     h('div', { class: 'sc-actions' },
       h('button', { class: 'btn small primary', onclick: () => scout.open(item.buyUrl), disabled: c.status === 'gone' }, `Open on ${siteOfUrl(item.buyUrl).replace(/(Theatres)?\.com$/, '').replace('RegMovies', 'Regal')}`, icon('external')),
       h('div', { style: 'display:flex;gap:6px' },
-        h('button', { class: 'btn small ghost', title: 'Copy details', onclick: () => copyItem(item), html: ICON.copy, style: 'flex:1;justify-content:center' }),
-        h('button', { class: 'btn small ghost danger', title: 'Remove', onclick: async () => { state.saved = await scout.removeSaved(item.id); updateSavedPill(); render(); }, html: ICON.trash, style: 'flex:1;justify-content:center' }))));
+        h('button', { class: 'btn small', title: 'Copy details', onclick: () => copyItem(item), html: ICON.copy, style: 'flex:1;justify-content:center' }),
+        h('button', { class: 'btn small danger', title: 'Remove', onclick: async () => { state.saved = await scout.removeSaved(item.id); updateSavedPill(); render(); }, html: ICON.trash, style: 'flex:1;justify-content:center' }))));
 }
 
 function copyItem(item) {
