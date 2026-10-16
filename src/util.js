@@ -121,6 +121,24 @@ function wallClock(utc, timeZone) {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
 }
 
+// "YYYY-MM-DDTHH:MM" wall-clock time in an IANA zone -> ISO time in UTC.
+function zonedToUtc(local, timeZone) {
+  const [d, t] = local.split('T');
+  const [y, mo, da] = d.split('-').map(Number);
+  const [hh, mm] = t.split(':').map(Number);
+  const guess = Date.UTC(y, mo - 1, da, hh, mm);
+  const offsetAt = ms => {
+    const w = wallClock(new Date(ms).toISOString(), timeZone);
+    const [wd, wt] = w.split('T');
+    const [wy, wmo, wda] = wd.split('-').map(Number);
+    const [wh, wm] = wt.split(':').map(Number);
+    return Date.UTC(wy, wmo - 1, wda, wh, wm) - ms;
+  };
+  let utc = guess - offsetAt(guess);
+  utc = guess - offsetAt(utc);
+  return new Date(utc).toISOString();
+}
+
 const STATE_ZONES = {
   AZ: 'America/Phoenix', HI: 'Pacific/Honolulu', AK: 'America/Anchorage',
   CA: 'America/Los_Angeles', WA: 'America/Los_Angeles', OR: 'America/Los_Angeles', NV: 'America/Los_Angeles',
@@ -142,5 +160,5 @@ function round2(n) {
 
 module.exports = {
   languageOf, formatFamily, baseTitle, titlesMatch, slugify, nameScore, sleep,
-  localDate, nextDates, mdy, wallClock, zoneForState, round2,
+  localDate, nextDates, mdy, wallClock, zonedToUtc, zoneForState, round2,
 };

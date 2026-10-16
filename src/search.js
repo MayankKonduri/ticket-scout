@@ -47,11 +47,73 @@ function wantedShow(st, variant) {
   return true;
 }
 
+const NEAREST = 10;
+
+// The 10 theaters nearest the zip code that show the chosen version of the movie
+// in the next `days` days, with Fandango's showtimes for each. Fandango's
+// per-movie list is quick but stops near 15 miles in busy cities; when it gives
+// fewer than 10, Fandango's full listing (about 50 miles) is read as well.
+async function discover(opts, workers, emit) {
+  const { movie, variant, zip, days = 7 } = opts;
+  const dates = nextDates(days);
+  const now = Date.now();
+  const found = new Map();
+  const add = t => {
+    const cur = found.get(t.fid) || { ...t, shows: [] };
+    const seen = new Set(cur.shows.map(s => s.utc));
+    for (const s of t.shows) {
+      const utc = new Date(s.utc).toISOString();
+      if (new Date(utc).getTime() <= now || seen.has(utc)) continue;
+      seen.add(utc);
+      cur.shows.push({ ...s, utc });
+    }
+    found.set(t.fid, cur);
+  };
+  const count = () => [...found.values()].filter(t => t.shows.length).length;
+
+  for (let i = 0; i < dates.length; i++) {
+    emit({ type: 'progress', stage: 'near', index: i + 1, count: dates.length, date: dates[i], found: count() });
+    try {
+      (await fandango.theatersFor(workers.fandango, movie.id, dates[i], zip, variant.key)).forEach(add);
+    } catch {
+      // One day missing from Fandango's answer only shortens the list.
+    }
+  }
+  if (count() < NEAREST) {
+    for (let i = 0; i < dates.length; i++) {
+      emit({ type: 'progress', stage: 'far', index: i + 1, count: dates.length, date: dates[i], found: count() });
+      let pages = 1;
+      for (let page = 1; page <= Math.min(pages, 5); page++) {
+        try {
+          const r = await fandango.listingPage(workers.fandango, zip, dates[i], page, movie.id, variant.key);
+          pages = r.totalPages;
+          r.theaters.filter(t => t.shows.length).forEach(add);
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+  return [...found.values()]
+    .filter(t => t.shows.length)
+    .sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99))
+    .slice(0, NEAREST)
+    .map(t => {
+      const chainKey = chainOf(t);
+      return {
+        ...t,
+        site: chainKey ? CHAINS[chainKey].site : 'Fandango',
+        showCount: t.shows.length,
+        dayCount: new Set(t.shows.map(s => s.local.slice(0, 10))).size,
+      };
+    });
+}
+
 // Finds the cheapest adult tickets for one version of a movie at the theaters
-// closest to a zip code, over the next `days` days. Theaters come from Fandango;
-// showtimes and prices come from each theater chain's own website.
+// the person picked, over the next `days` days. Showtimes and prices come from
+// each theater chain's own website.
 async function search(opts, workers, emit) {
-  const { movie, variant, zip, days = 7, maxTheaters = 6 } = opts;
+  const { movie, variant, zip, days = 7 } = opts;
   const dates = nextDates(days);
   const now = Date.now();
   const cancelled = () => opts.signal && opts.signal.cancelled;
@@ -63,32 +125,11 @@ async function search(opts, workers, emit) {
     emit({ type: 'progress', done, total });
   };
 
-  emit({ type: 'phase', phase: 'discover', text: `Looking up theaters near ${zip} on Fandango` });
-  const byTheater = new Map();
-  for (let i = 0; i < dates.length; i++) {
-    if (cancelled()) return;
-    emit({ type: 'discover', index: i, count: dates.length, date: dates[i] });
-    let list = [];
-    try {
-      list = await fandango.theatersFor(workers.fandango, movie.id, dates[i], zip, variant.key);
-    } catch (err) {
-      emit({ type: 'log', level: 'warn', text: `Fandango did not answer for ${dates[i]} (${err.message})` });
-    }
-    for (const t of list) {
-      const cur = byTheater.get(t.fid) || { ...t, shows: [] };
-      cur.shows.push(...t.shows.filter(s => new Date(s.utc).getTime() > now));
-      byTheater.set(t.fid, cur);
-    }
-  }
-
-  const chosen = [...byTheater.values()]
-    .filter(t => t.shows.length)
-    .sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99))
-    .slice(0, maxTheaters)
-    .map(t => ({ ...t, key: t.fid, chainKey: chainOf(t) }));
-
+  const chosen = (opts.theaters || [])
+    .map(t => ({ ...t, key: t.fid, chainKey: chainOf(t), shows: t.shows.filter(s => new Date(s.utc).getTime() > now) }))
+    .sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99));
   if (!chosen.length) {
-    emit({ type: 'done', rows: 0, message: `No theater near ${zip} shows ${movie.title} (${variant.lang}, ${variant.format}) in the next ${days} days.` });
+    emit({ type: 'done', rows: 0, message: 'No theaters were selected.' });
     return;
   }
 
@@ -257,4 +298,4 @@ async function search(opts, workers, emit) {
   emit({ type: 'done', rows, message: rows ? `Priced ${rows} showtimes at ${chosen.length} theaters.` : 'No prices could be read.' });
 }
 
-module.exports = { search, chainOf, round2 };
+module.exports = { discover, search, chainOf, round2 };

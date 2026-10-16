@@ -1,4 +1,4 @@
-const { languageOf, formatFamily } = require('./util');
+const { languageOf, formatFamily, zoneForState, zonedToUtc } = require('./util');
 
 function variantOf(filmFormatHeader, amenityNames) {
   const lang = languageOf(amenityNames);
@@ -112,7 +112,7 @@ async function theatersFor(fandango, movieId, date, zip, variantKey) {
       }
     }
     out.push({
-      fid: th.id,
+      fid: String(th.id).toLowerCase(),
       name: th.name,
       chain: th.chainCode || '',
       distance: th.distance,
@@ -124,6 +124,43 @@ async function theatersFor(fandango, movieId, date, zip, variantKey) {
     });
   }
   return out;
+}
+
+// One page (10 theaters, nearest first) of Fandango's full listing for a zip code
+// and date, kept to the chosen version of one movie. This listing reaches about
+// 50 miles; the per-movie list above stops near 15 miles in busy cities.
+async function listingPage(fandango, zip, date, page, movieId, variantKey) {
+  const url = `/napi/theaterswithshowtimes?zipCode=${encodeURIComponent(zip)}&city=&state=&date=${date}`
+    + `&page=${page}&favTheaterOnly=false&limit=10&isdesktop=true&filter=open-theaters&filterEnabled=true`;
+  const data = await fandango.json(url);
+  const theaters = [];
+  for (const th of data.theaters || []) {
+    const m = (th.movies || []).find(x => String(x.id) === String(movieId));
+    const timeZone = zoneForState(th.state);
+    const shows = [];
+    for (const v of (m && m.variants) || []) {
+      for (const g of v.amenityGroups || []) {
+        if (variantOf(v.filmFormatHeader, (g.amenities || []).map(a => a.name)).key !== variantKey) continue;
+        for (const s of g.showtimes || []) {
+          if (s.expired || !s.ticketingDate) continue;
+          const local = s.ticketingDate.replace('+', 'T');
+          shows.push({ utc: zonedToUtc(local, timeZone), local: `${local}:00`, jumpUrl: s.ticketingJumpPageURL, soldOut: !!s.isSoldOut });
+        }
+      }
+    }
+    theaters.push({
+      fid: String(th.id).toLowerCase(),
+      name: th.name,
+      chain: th.chainCode || '',
+      distance: th.distance,
+      address: [th.address1, th.city, th.state, th.zip].filter(Boolean).join(', '),
+      city: th.city,
+      state: th.state,
+      zip: th.zip,
+      shows,
+    });
+  }
+  return { theaters, totalPages: (data.pagination && data.pagination.totalPages) || 1 };
 }
 
 // Fallback for chains whose own site the app cannot read: the price on Fandango's
@@ -145,4 +182,4 @@ async function fandangoPrice(ticketsWorker, jumpUrl) {
   };
 }
 
-module.exports = { catalog, theatersFor, fandangoPrice, variantOf };
+module.exports = { catalog, theatersFor, listingPage, fandangoPrice, variantOf };

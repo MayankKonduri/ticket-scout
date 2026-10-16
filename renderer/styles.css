@@ -338,6 +338,39 @@ select.btn option { background: var(--surface); }
 .zip-pop input:focus { border-color: rgba(255, 181, 71, .55); }
 .zip-pop .r { display: flex; gap: 8px; margin-top: 10px; justify-content: flex-end; }
 
+/* ---------- theater picker ---------- */
+.opts.two { grid-template-columns: 1fr 1.35fr; }
+.pick-loading { margin-top: 22px; padding: 16px 18px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+.pl-line { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.pl-line b { font-weight: 600; }
+.pl-sub { margin-top: 9px; color: var(--muted); font-size: 12.5px; }
+.pick-tools { display: flex; align-items: center; gap: 14px; margin: 22px 0 10px; color: var(--muted); font-size: 13px; }
+.pick-tools .grow { flex: 1; }
+.link { border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent); font-weight: 600; font-size: 13px; }
+.link:hover { text-decoration: underline; }
+.pick-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 420px; overflow: auto; padding-right: 4px; }
+.pick-tools + .pick-list { margin-top: 0; }
+.pick-row {
+  display: flex; align-items: center; gap: 12px; text-align: left; width: 100%;
+  padding: 11px 14px; border-radius: 14px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--line); transition: border-color .15s, background .15s;
+}
+.pick-row:hover { border-color: rgba(255, 255, 255, .2); }
+.pick-row.on { border-color: rgba(255, 181, 71, .55); background: linear-gradient(90deg, rgba(255, 181, 71, .08), transparent 60%), var(--surface); }
+.pick-row .check {
+  flex: none; width: 22px; height: 22px; border-radius: 7px; border: 1.5px solid var(--line-2);
+  display: grid; place-items: center; transition: background .15s, border-color .15s;
+}
+.pick-row .check svg { width: 13px; height: 13px; fill: #1a0f05; opacity: 0; }
+.pick-row.on .check { background: var(--grad); border-color: transparent; }
+.pick-row.on .check svg { opacity: 1; }
+.pr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pr-main b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pr-main span { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pr-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.pr-side b { font-weight: 600; font-size: 13px; }
+.pr-side span { color: var(--dim); font-size: 11.5px; }
+
 /* ---------- saved showtimes ---------- */
 .saved-pill b {
   min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 700;

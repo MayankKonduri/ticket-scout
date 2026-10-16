@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { SiteWorker } = require('./worker');
 const fandango = require('./fandango');
-const { search } = require('./search');
+const { search, discover } = require('./search');
 const { recheck } = require('./saved');
 const { nextDates } = require('./util');
 
@@ -225,10 +225,30 @@ ipcMain.handle('search:cancel', (_e, id) => {
   const s = searches.get(id);
   if (s) s.cancelled = true;
 });
+// Theater lists found for the theater picker, kept so the search that follows
+// reuses Fandango's showtimes instead of asking again.
+const discoveries = new Map();
+
+ipcMain.handle('theaters:find', async (_e, opts) => {
+  const id = `d${Date.now()}`;
+  const theaters = await discover(opts, workers, ev => send('theaters:progress', { id, ...ev }));
+  discoveries.set(id, theaters);
+  for (const k of [...discoveries.keys()].slice(0, -5)) discoveries.delete(k);
+  return {
+    id,
+    theaters: theaters.map(t => ({
+      fid: t.fid, name: t.name, distance: t.distance, address: t.address, site: t.site,
+      showCount: t.showCount, dayCount: t.dayCount,
+    })),
+  };
+});
+
 ipcMain.handle('search:start', (_e, opts) => {
   const id = `s${Date.now()}`;
   const signal = { cancelled: false };
   searches.set(id, signal);
+  const picked = new Set(opts.theaterIds || []);
+  opts = { ...opts, theaters: (discoveries.get(opts.discoveryId) || []).filter(t => picked.has(t.fid)) };
   let best = null;
   search({ ...opts, signal }, workers, ev => {
     if (ev.type === 'result') {
@@ -275,8 +295,13 @@ async function selftest() {
   console.log(`[search] ${movie.title} / ${variant.lang} / ${variant.format}`);
   const rows = [];
   const t1 = Date.now();
+  const days = Number(args.days || 7);
+  const near = await discover({ movie, variant, zip, days }, workers, () => {});
+  console.log(`[theaters] ${near.length} nearest showing it in ${((Date.now() - t1) / 1000).toFixed(1)}s`);
+  near.forEach(t => console.log(`  ${t.distance.toFixed(1)} mi  ${t.name} | ${t.showCount} shows on ${t.dayCount} days | ${t.site}`));
+  if (args.theatersOnly) return;
   await search({
-    movie, variant, zip, days: Number(args.days || 7), maxTheaters: Number(args.theaters || 6), signal: { cancelled: false },
+    movie, variant, zip, days, theaters: near.slice(0, Number(args.theaters || 6)), signal: { cancelled: false },
   }, workers, ev => {
     if (ev.type === 'result') rows.push(ev.row);
     else if (ev.type === 'theaters') ev.theaters.forEach(t => console.log(`  theater: ${t.name} (${t.distance} mi) via ${t.chain}`));

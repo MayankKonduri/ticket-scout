@@ -332,84 +332,198 @@ function openSheet(movie) {
   const variants = [...movie.variants].sort((a, b) =>
     (state.lang !== 'All' ? (b.lang === state.lang) - (a.lang === state.lang) : 0) || b.theaters - a.theaters);
   let pick = variants[0];
-  let theaters = state.settings.theaters || 6;
   let days = state.settings.days || 7;
   let zip = state.settings.zip;
+  let step = 'version';
+  let found = null;
+  let loading = null;
+  let picked = new Set();
+  let token = 0;
 
-  const scrim = h('div', { class: 'scrim', onclick: e => { if (e.target === scrim) scrim.remove(); } });
-  const variantBox = h('div', { class: 'variants' });
-  const drawVariants = () => {
-    variantBox.innerHTML = '';
-    for (const v of variants) {
-      variantBox.append(h('button', { class: `variant ${v === pick ? 'on' : ''}`, onclick: () => { pick = v; drawVariants(); } },
-        h('span', { class: 'tick', html: ICON.check }),
-        h('div', { class: 'v-lang' }, h('i', { style: `background:${langColor(v.lang)}` }), v.lang),
-        h('span', { class: 'v-fmt' }, v.format),
-        h('div', { class: 'v-sub' }, `${v.theaters} ${v.theaters === 1 ? 'theater' : 'theaters'} nearby · ${v.shows} showtimes`)));
-    }
-  };
-  drawVariants();
-
-  const zipInput = h('input', { value: zip, maxlength: 5, inputmode: 'numeric' });
-  zipInput.addEventListener('input', () => { zip = zipInput.value.trim(); });
-  const tNum = h('b', {}, theaters);
-  const step = d => { theaters = Math.max(1, Math.min(12, theaters + d)); tNum.textContent = theaters; };
-  const seg = h('div', { class: 'seg' });
-  const drawSeg = () => {
-    seg.innerHTML = '';
-    for (const d of [3, 5, 7]) seg.append(h('button', { class: d === days ? 'on' : '', onclick: () => { days = d; drawSeg(); } }, `${d} days`));
-  };
-  drawSeg();
-
-  const go = async () => {
-    if (!/^\d{5}$/.test(zip)) { zipInput.focus(); zipInput.parentElement.style.borderColor = 'var(--bad)'; return; }
-    state.settings = await scout.setSettings({ theaters, days });
+  const close = () => {
+    stopProgress();
     scrim.remove();
-    startSearch(movie, pick, zip, theaters, days);
+    document.removeEventListener('keydown', esc);
   };
+  const esc = e => { if (e.key === 'Escape') close(); };
+  const scrim = h('div', { class: 'scrim', onclick: e => { if (e.target === scrim) close(); } });
+  const body = h('div', { class: 'body' });
+  const stopProgress = scout.onTheatersProgress(ev => {
+    if (step !== 'theaters' || !loading) return;
+    loading = ev;
+    drawTheaters();
+  });
 
   const facts = [movie.rating, runtime(movie.runtime), (movie.genres || []).slice(0, 2).join(', '),
     movie.releaseDate ? `Released ${new Date(`${String(movie.releaseDate).slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : '']
     .filter(Boolean);
+  const head = () => [
+    h('div', { class: 'label', style: 'margin-top:4px' }, `${movie.theaters} theaters near ${state.settings.zip}`),
+    h('h2', {}, cleanTitle(movie.title)),
+    h('div', { class: 'facts' }, facts.map(f => h('span', {}, f))),
+  ];
+
+  function drawVersion() {
+    step = 'version';
+    body.innerHTML = '';
+    const variantBox = h('div', { class: 'variants' });
+    const drawVariants = () => {
+      variantBox.innerHTML = '';
+      for (const v of variants) {
+        variantBox.append(h('button', { class: `variant ${v === pick ? 'on' : ''}`, onclick: () => { pick = v; drawVariants(); } },
+          h('span', { class: 'tick', html: ICON.check }),
+          h('div', { class: 'v-lang' }, h('i', { style: `background:${langColor(v.lang)}` }), v.lang),
+          h('span', { class: 'v-fmt' }, v.format),
+          h('div', { class: 'v-sub' }, `${v.theaters} ${v.theaters === 1 ? 'theater' : 'theaters'} nearby · ${v.shows} showtimes`)));
+      }
+    };
+    drawVariants();
+    const zipInput = h('input', { value: zip, maxlength: 5, inputmode: 'numeric' });
+    zipInput.addEventListener('input', () => { zip = zipInput.value.trim(); });
+    zipInput.addEventListener('keydown', e => { if (e.key === 'Enter') findTheaters(zipInput); });
+    const seg = h('div', { class: 'seg' });
+    const drawSeg = () => {
+      seg.innerHTML = '';
+      for (const d of [3, 5, 7]) seg.append(h('button', { class: d === days ? 'on' : '', onclick: () => { days = d; drawSeg(); } }, `${d} days`));
+    };
+    drawSeg();
+    body.append(...head(),
+      h('div', { class: 'label' }, 'Choose a version'),
+      variantBox,
+      h('div', { class: 'label' }, 'Where and when'),
+      h('div', { class: 'opts two' },
+        h('label', { class: 'field' }, h('small', {}, 'Zip code'), zipInput),
+        h('div', { class: 'field' }, h('small', {}, 'Starting today'), seg)),
+      h('div', { class: 'go-row' },
+        h('p', {}, 'Next, pick from the 10 closest theaters that show this version. Ticket Scout then checks each one\'s own website (Cinemark, AMC, Regal).'),
+        h('button', { class: 'btn primary go', onclick: () => findTheaters(zipInput) }, 'Find theaters', icon('arrow'))));
+  }
+
+  async function findTheaters(zipInput) {
+    if (!/^\d{5}$/.test(zip)) {
+      zipInput.focus();
+      zipInput.parentElement.style.borderColor = 'var(--bad)';
+      return;
+    }
+    state.settings = await scout.setSettings({ days });
+    step = 'theaters';
+    found = null;
+    loading = { stage: 'near', index: 0, count: days, found: 0 };
+    drawTheaters();
+    const mine = ++token;
+    let res;
+    try {
+      res = await scout.findTheaters({
+        movie: { id: movie.id, title: movie.title }, variant: { lang: pick.lang, format: pick.format, key: pick.key }, zip, days,
+      });
+    } catch (err) {
+      res = { id: null, theaters: [], error: err.message };
+    }
+    if (mine !== token || !scrim.isConnected) return;
+    found = res;
+    const remembered = ((state.settings.pickedTheaters || {})[zip]) || [];
+    picked = new Set(res.theaters.filter(t => remembered.includes(t.fid)).map(t => t.fid));
+    loading = null;
+    drawTheaters();
+  }
+
+  function drawTheaters() {
+    body.innerHTML = '';
+    const title = `${cleanTitle(movie.title)} · ${pick.lang}${pick.format !== 'Standard' ? ` · ${pick.format}` : ''}`;
+    body.append(
+      h('div', { class: 'label', style: 'margin-top:4px' }, 'Choose theaters'),
+      h('h2', {}, cleanTitle(movie.title)),
+      h('div', { class: 'facts' },
+        h('span', { class: 'pill' }, h('i', { style: `background:${langColor(pick.lang)}` }), pick.lang),
+        h('span', {}, pick.format), h('span', {}, `near ${zip}`), h('span', {}, `next ${days} days`)));
+
+    if (loading) {
+      const near = loading.stage !== 'far';
+      const pct = near ? 45 * (loading.index / Math.max(1, loading.count)) : 45 + 55 * (loading.index / Math.max(1, loading.count));
+      body.append(h('div', { class: 'pick-loading' },
+        h('div', { class: 'pl-line' }, h('span', { class: 'spinner' }),
+          h('b', {}, near ? `Finding theaters near ${zip} that show ${title}` : 'Looking farther out for more theaters')),
+        h('div', { class: 'bar busy' }, h('span', { style: `width:${pct.toFixed(1)}%` })),
+        h('div', { class: 'pl-sub' }, loading.date
+          ? `${near ? 'Checking Fandango for' : 'Reading Fandango\'s full listing for'} ${dayLabel(`${loading.date}T12:00`)} (${loading.index} of ${loading.count}) · ${loading.found || 0} found so far`
+          : 'Opening Fandango…')));
+      const sk = h('div', { class: 'pick-list' });
+      for (let i = 0; i < 5; i++) sk.append(h('div', { class: 'pick-row skeleton', style: 'height:62px;border-color:transparent' }));
+      body.append(sk);
+      return;
+    }
+
+    if (!found.theaters.length) {
+      body.append(h('div', { class: 'state', style: 'padding:40px 10px' },
+        h('div', { class: 'big-icon', html: ICON.film }),
+        h('h2', {}, 'No theaters found'),
+        h('p', {}, found.error ? `Fandango did not answer: ${found.error}` : `No theater within about 50 miles of ${zip} shows ${title} in the next ${days} days.`),
+        h('button', { class: 'btn', style: 'margin-top:12px', onclick: drawVersion }, icon('back'), 'Change version or zip')));
+      return;
+    }
+
+    const n = picked.size;
+    const list = h('div', { class: 'pick-list' });
+    for (const t of found.theaters) {
+      const on = picked.has(t.fid);
+      list.append(h('button', {
+        class: `pick-row ${on ? 'on' : ''}`,
+        onclick: () => { if (on) picked.delete(t.fid); else picked.add(t.fid); drawTheaters(); },
+      },
+      h('span', { class: 'check', html: ICON.check }),
+      chainTag(t.site),
+      h('div', { class: 'pr-main' },
+        h('b', {}, t.name),
+        h('span', {}, `${Number(t.distance).toFixed(1)} mi · ${t.address || ''}`)),
+      h('div', { class: 'pr-side' },
+        h('b', {}, `${t.showCount} showtime${t.showCount === 1 ? '' : 's'}`),
+        h('span', {}, t.site === 'Fandango' ? 'Fandango price (incl. tax)' : `Priced on ${t.site}`))));
+    }
+    body.append(
+      h('div', { class: 'pick-tools' },
+        h('span', {}, `${found.theaters.length} closest theater${found.theaters.length === 1 ? '' : 's'} showing it${found.theaters.length < 10 ? ' within about 50 miles' : ''}`),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'link', onclick: () => { picked = new Set(found.theaters.map(t => t.fid)); drawTheaters(); } }, 'Select all'),
+        h('button', { class: 'link', onclick: () => { picked = new Set(); drawTheaters(); } }, 'Clear')),
+      list,
+      h('div', { class: 'go-row' },
+        h('button', { class: 'btn ghost', onclick: drawVersion }, icon('back'), 'Back'),
+        h('button', {
+          class: 'btn primary go', disabled: n === 0,
+          onclick: async () => {
+            const all = { ...(state.settings.pickedTheaters || {}), [zip]: [...picked] };
+            state.settings = await scout.setSettings({ pickedTheaters: all });
+            close();
+            startSearch(movie, pick, zip, days, found.id, [...picked]);
+          },
+        }, n ? `Find cheapest tickets at ${n} theater${n === 1 ? '' : 's'}` : 'Pick at least one theater', icon('arrow'))));
+  }
 
   const sheet = h('div', { class: 'sheet' },
     h('div', { class: 'backdrop' }, movie.poster ? h('img', { src: movie.poster, alt: '' }) : null),
-    h('button', { class: 'close', onclick: () => scrim.remove(), html: ICON.close, title: 'Close' }),
+    h('button', { class: 'close', onclick: close, html: ICON.close, title: 'Close' }),
     h('div', { class: 'side' }, posterEl(movie)),
-    h('div', { class: 'body' },
-      h('div', { class: 'label', style: 'margin-top:4px' }, `${movie.theaters} theaters near ${state.settings.zip}`),
-      h('h2', {}, cleanTitle(movie.title)),
-      h('div', { class: 'facts' }, facts.map(f => h('span', {}, f))),
-      h('div', { class: 'label' }, 'Choose a version'),
-      variantBox,
-      h('div', { class: 'label' }, 'Search'),
-      h('div', { class: 'opts' },
-        h('label', { class: 'field' }, h('small', {}, 'Zip code'), zipInput),
-        h('div', { class: 'field' }, h('small', {}, 'Closest theaters'),
-          h('div', { class: 'stepper' }, h('button', { onclick: () => step(-1) }, '−'), tNum, h('button', { onclick: () => step(1) }, '+'))),
-        h('div', { class: 'field' }, h('small', {}, 'Starting today'), seg)),
-      h('div', { class: 'go-row' },
-        h('p', {}, 'Ticket Scout checks each theater\'s own website (Cinemark, AMC, Regal) and shows the adult price before tax and online fees.'),
-        h('button', { class: 'btn primary go', onclick: go }, 'Find cheapest tickets', icon('arrow')))));
+    body);
+  drawVersion();
   scrim.append(sheet);
   document.body.append(scrim);
-  const esc = e => { if (e.key === 'Escape') { scrim.remove(); document.removeEventListener('keydown', esc); } };
   document.addEventListener('keydown', esc);
 }
 
 /* ---------- search ---------- */
 
-async function startSearch(movie, variant, zip, theaters, days) {
+async function startSearch(movie, variant, zip, days, discoveryId, theaterIds) {
   if (state.run && !state.run.finished) scout.cancelSearch(state.run.id);
   state.run = {
-    id: null, movie, variant, zip, theaters: new Map(), order: [], rows: [], phase: 'discover',
-    discover: { index: 0, count: days }, done: 0, total: 0, started: Date.now(), finished: false,
-    activity: `Looking up theaters near ${zip} on Fandango…`, message: '', warnings: [],
+    id: null, movie, variant, zip, days, discoveryId, theaterIds,
+    theaters: new Map(), order: [], rows: [], phase: 'price',
+    discover: { index: days, count: days }, done: 0, total: 0, started: Date.now(), finished: false,
+    activity: 'Opening the theaters\' websites…', message: '', warnings: [],
     view: 'price', filterTheater: 'all', filterTime: 'all',
   };
   state.view = 'search';
   render();
-  state.run.id = await scout.startSearch({ movie, variant, zip, maxTheaters: theaters, days });
+  state.run.id = await scout.startSearch({ movie, variant, zip, days, discoveryId, theaterIds });
 }
 
 let renderQueued = false;
@@ -461,7 +575,7 @@ function renderSearch() {
       h('div', { class: 'sub' },
         h('span', { class: 'pill' }, h('i', { style: `background:${langColor(run.variant.lang)}` }), run.variant.lang),
         h('span', { class: 'pill' }, run.variant.format),
-        h('span', {}, `Closest theaters to ${run.zip} · next ${run.discover.count} days`))),
+        h('span', {}, `${run.theaterIds.length} theater${run.theaterIds.length === 1 ? '' : 's'} near ${run.zip} · next ${run.days} days`))),
     h('div', { class: 'spacer' }),
     h('div', { id: 'srActions' })));
   wrap.append(h('div', { id: 'progressHost' }));
@@ -476,7 +590,7 @@ function renderSearchParts() {
   if (actions) {
     actions.innerHTML = '';
     actions.append(run.finished
-      ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, state.settings.theaters, run.discover.count) }, icon('refresh'), 'Search again')
+      ? h('button', { class: 'btn', onclick: () => startSearch(run.movie, run.variant, run.zip, run.days, run.discoveryId, run.theaterIds) }, icon('refresh'), 'Search again')
       : h('button', { class: 'btn', onclick: () => { scout.cancelSearch(run.id); run.finished = true; run.phase = 'done'; run.message = 'Search stopped.'; queueRender(); } }, 'Stop'));
   }
   const ph = document.getElementById('progressHost');
@@ -502,7 +616,7 @@ function progressPanel(run) {
 
   const panel = h('div', { class: 'panel progress-panel' },
     h('div', { class: 'steps' },
-      stepEl(0, 'Find nearby theaters'), h('span', { class: 'step-sep' }),
+      stepEl(0, 'Pick theaters'), h('span', { class: 'step-sep' }),
       stepEl(1, 'Check each theater\'s website'), h('span', { class: 'step-sep' }),
       stepEl(2, 'Done')),
     h('div', { class: `bar ${run.finished ? '' : 'busy'}` }, h('span', { style: `width:${pct.toFixed(1)}%` })),
