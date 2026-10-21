@@ -17,6 +17,10 @@ const args = Object.fromEntries(process.argv.slice(1)
     return [k, v.length ? v.join('=') : true];
   }));
 
+// A test picture must show the page as it is, even when other windows cover the
+// test window and Windows would stop painting it.
+if (args.shot) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+
 const CATALOG_TTL = 3 * 60 * 60 * 1000;
 const testRun = !!(args.selftest || args.shot || args.hidden);
 let mainWin = null;
@@ -56,7 +60,7 @@ function makeWorkers() {
   const needsHuman = name => send('app:needs-human', { site: name });
   const mk = (name, startUrl, minInterval) => new SiteWorker({ name, startUrl, minInterval, onLog: log, onNeedsHuman: needsHuman });
   return {
-    fandango: mk('Fandango', 'https://www.fandango.com/', 350),
+    fandango: mk('Fandango', 'https://www.fandango.com/', 250),
     tickets: mk('Fandango tickets', 'https://tickets.fandango.com/mobileexpress/seatselection', 900),
     // Cinemark answers "too many requests" above roughly 20 pages a minute, and
     // refuses this browser for a while after heavy use.
@@ -78,6 +82,22 @@ async function getCatalog(zip, force) {
   return { ...entry, cached: false };
 }
 
+// Movies with tickets on sale for later dates near the zip code. Kept for 3 hours
+// like the movie list, because the check asks Fandango about every upcoming movie.
+async function getUpcoming(zip, force) {
+  const store = readStore();
+  const hit = store.upcoming && store.upcoming[zip];
+  if (!force && hit && Date.now() - hit.fetchedAt < CATALOG_TTL) return { ...hit, cached: true };
+  const cat = await getCatalog(zip, false);
+  const skip = new Set(cat.movies.map(m => String(m.id)));
+  const movies = await fandango.upcoming(workers.fandango, zip, skip, p => send('upcoming:progress', p));
+  const entry = { zip, fetchedAt: Date.now(), movies };
+  const fresh = readStore();
+  fresh.upcoming = { [zip]: entry, ...Object.fromEntries(Object.entries(fresh.upcoming || {}).filter(([z]) => z !== zip).slice(0, 4)) };
+  writeStore(fresh);
+  return { ...entry, cached: false };
+}
+
 function createWindow() {
   nativeTheme.themeSource = 'light';
   mainWin = new BrowserWindow({
@@ -95,6 +115,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       sandbox: true,
+      backgroundThrottling: !args.shot,
     },
   });
   mainWin.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -217,6 +238,7 @@ ipcMain.handle('settings:set', (_e, patch) => {
   return s.settings;
 });
 ipcMain.handle('catalog:get', (_e, { zip, force }) => getCatalog(zip, force));
+ipcMain.handle('catalog:upcoming', (_e, { zip, force }) => getUpcoming(zip, force));
 ipcMain.handle('open:external', (_e, url) => openExternal(url));
 ipcMain.handle('search:cancel', (_e, id) => {
   const s = searches.get(id);
@@ -282,8 +304,19 @@ async function selftest() {
   for (const m of cat.movies.slice(0, 12)) {
     console.log(`  ${m.title} | ${m.theaters} theaters | ${m.variants.map(v => `${v.lang}/${v.format}`).join(', ')}`);
   }
+  let pool = cat.movies;
+  if (args.upcoming) {
+    const t2 = Date.now();
+    const up = await getUpcoming(zip, true);
+    console.log(`[upcoming] ${up.movies.length} movies with early tickets near ${zip} in ${((Date.now() - t2) / 1000).toFixed(1)}s`);
+    for (const m of up.movies) {
+      const vs = m.variants.map(v => `${v.lang}/${v.format}`).join(', ');
+      console.log(`  ${m.title} | from ${m.firstDate} (${m.daysOnSale} days) | ${m.theaters} theaters | ${vs} | poster ${m.poster ? 'yes' : 'no'}`);
+    }
+    pool = [...up.movies, ...cat.movies];
+  }
   const want = String(args.movie || 'Jailer 2').toLowerCase();
-  const movie = cat.movies.find(m => m.title.toLowerCase().startsWith(want));
+  const movie = pool.find(m => m.title.toLowerCase().startsWith(want));
   if (!movie) {
     console.log(`[selftest] movie "${args.movie}" not found`);
     return;
@@ -294,12 +327,17 @@ async function selftest() {
   const rows = [];
   const t1 = Date.now();
   const days = Number(args.days || 7);
-  const near = await discover({ movie, variant, zip, days }, workers, () => {});
+  // A movie that opens later is tested on its own first days on sale.
+  const dates = movie.upcoming
+    ? (await fandango.movieDates(workers.fandango, movie.slug, zip)).slice(0, days)
+    : nextDates(days);
+  console.log(`[dates] ${dates.join(', ')}`);
+  const near = await discover({ movie, variant, zip, dates }, workers, () => {});
   console.log(`[theaters] ${near.length} nearest showing it in ${((Date.now() - t1) / 1000).toFixed(1)}s`);
   near.forEach(t => console.log(`  ${t.distance.toFixed(1)} mi  ${t.name} | ${t.showCount} shows on ${t.dayCount} days | ${t.site}`));
   if (args.theatersOnly) return;
   await search({
-    movie, variant, zip, days, theaters: near.slice(0, Number(args.theaters || 6)), signal: { cancelled: false },
+    movie, variant, zip, dates, theaters: near.slice(0, Number(args.theaters || 6)), signal: { cancelled: false },
   }, workers, ev => {
     if (ev.type === 'result') rows.push(ev.row);
     else if (ev.type === 'theaters') ev.theaters.forEach(t => console.log(`  theater: ${t.name} (${t.distance} mi) via ${t.chain}`));

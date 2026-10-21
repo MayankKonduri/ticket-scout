@@ -1,4 +1,4 @@
-const { languageOf, formatFamily, zoneForState, zonedToUtc } = require('./util');
+const { languageOf, formatFamily, zoneForState, zonedToUtc, localDate } = require('./util');
 
 function variantOf(filmFormatHeader, amenityNames) {
   const lang = languageOf(amenityNames);
@@ -134,6 +134,112 @@ async function movieDates(fandango, slug, zip) {
   return (data.movieCalendar && data.movieCalendar.showtimeDates) || [];
 }
 
+// Title, poster, genre, rating and release date from the schema.org record on a
+// movie's Fandango page.
+function movieInfo(html) {
+  for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+    let j;
+    try {
+      j = JSON.parse(m[1]);
+    } catch {
+      continue;
+    }
+    if (j['@type'] !== 'Movie') continue;
+    const dur = /PT(?:(\d+)H)?(?:(\d+)M)?/.exec(j.duration || '');
+    return {
+      title: j.name,
+      poster: /masterrepository/i.test(j.image || '') ? String(j.image).replace('/ImageRenderer/0/0/', '/ImageRenderer/400/0/') : '',
+      genres: [].concat(j.genre || []),
+      rating: j.contentRating || '',
+      runtime: dur ? Number(dur[1] || 0) * 60 + Number(dur[2] || 0) : 0,
+      releaseDate: j.datePublished || '',
+    };
+  }
+  return {};
+}
+
+// Movies from Fandango's "coming soon" page that already sell tickets at a theater
+// near the zip code. Fandango's date list for a movie near a zip code holds only
+// days with showtimes there; a movie counts when its first day on sale has a
+// showtime that can be booked online.
+async function upcoming(fandango, zip, skipIds, onProgress = () => {}) {
+  const html = await fandango.text('/movies-coming-soon');
+  const slugs = [...new Set([...html.matchAll(/\/([a-z0-9-]+-\d+)\/movie-overview/g)].map(m => m[1]))];
+  const today = localDate();
+  const out = [];
+  for (let i = 0; i < slugs.length; i++) {
+    onProgress({ step: i + 1, total: slugs.length, found: out.length });
+    const slug = slugs[i];
+    const id = slug.match(/-(\d+)$/)[1];
+    if (skipIds.has(id)) continue;
+    let dates;
+    try {
+      dates = (await movieDates(fandango, slug, zip)).filter(d => d >= today);
+    } catch {
+      continue;
+    }
+    if (!dates.length) continue;
+    const variants = new Map();
+    const theaters = new Set();
+    let shows = 0;
+    for (const d of dates.slice(0, 1)) {
+      let g;
+      try {
+        g = await fandango.json(`/napi/theaterShowtimeGroupings/${id}/${d}?isdesktop=true`
+          + `&postalCode=${encodeURIComponent(zip)}&zip=${encodeURIComponent(zip)}&isDesktopMOP=true`);
+      } catch {
+        continue;
+      }
+      for (const th of (g.theaterShowtimes && g.theaterShowtimes.theaters) || []) {
+        if (th.isTicketing === false) continue;
+        for (const v of th.variants || []) {
+          for (const grp of v.amenityGroups || []) {
+            const bookable = (grp.showtimes || []).filter(s => !s.expired && s.ticketingJumpPageURL && (!s.type || s.type === 'available'));
+            if (!bookable.length) continue;
+            const vt = variantOf(v.filmFormatHeader, (grp.amenities || []).map(a => a.name));
+            const e = variants.get(vt.key) || { ...vt, theaters: new Set(), shows: 0 };
+            e.theaters.add(th.id);
+            e.shows += bookable.length;
+            variants.set(vt.key, e);
+            theaters.add(th.id);
+            shows += bookable.length;
+          }
+        }
+      }
+    }
+    if (!variants.size) continue;
+    let info = {};
+    try {
+      info = movieInfo(await fandango.text(`/${slug}/movie-overview`));
+    } catch {
+      // The movie still shows, with its slug as a title.
+    }
+    const movie = {
+      id,
+      slug,
+      title: info.title || slug.replace(/-\d+$/, '').replace(/-/g, ' '),
+      poster: info.poster || '',
+      rating: info.rating || '',
+      runtime: info.runtime || 0,
+      releaseDate: info.releaseDate || dates[0],
+      genres: info.genres || [],
+      theaters: theaters.size,
+      showCount: shows,
+      nearest: null,
+      upcoming: true,
+      firstDate: dates[0],
+      daysOnSale: dates.length,
+      variants: [...variants.values()]
+        .map(v => ({ lang: v.lang, format: v.format, key: v.key, theaters: v.theaters.size, shows: v.shows }))
+        .sort((a, b) => b.theaters - a.theaters || b.shows - a.shows),
+    };
+    out.push(movie);
+    onProgress({ step: i + 1, total: slugs.length, found: out.length, movie });
+  }
+  onProgress({ step: slugs.length, total: slugs.length, found: out.length });
+  return out.sort((a, b) => a.firstDate.localeCompare(b.firstDate) || b.theaters - a.theaters);
+}
+
 // One page (10 theaters, nearest first) of Fandango's full listing for a zip code
 // and date, kept to the chosen version of one movie. This listing reaches about
 // 50 miles; the per-movie list above stops near 15 miles in busy cities.
@@ -190,4 +296,4 @@ async function fandangoPrice(ticketsWorker, jumpUrl) {
   };
 }
 
-module.exports = { catalog, theatersFor, listingPage, movieDates, fandangoPrice, variantOf };
+module.exports = { catalog, upcoming, theatersFor, listingPage, movieDates, fandangoPrice, variantOf };

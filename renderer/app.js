@@ -11,6 +11,10 @@ const state = {
   catalogError: null,
   catalogLoading: false,
   catalogStep: null,
+  upcoming: null,
+  upcomingLoading: false,
+  upcomingStep: null,
+  upcomingLive: [],
   query: '',
   lang: 'All',
   sort: 'theaters',
@@ -240,12 +244,44 @@ async function loadCatalog(force) {
   }
   state.catalogLoading = false;
   render();
+  if (state.catalog) loadUpcoming(force);
 }
 
-function filteredMovies() {
-  const movies = (state.catalog && state.catalog.movies) || [];
+// Movies that open later but already sell tickets nearby. The check asks Fandango
+// about every upcoming movie, so it runs after the main list is on screen and
+// shows each movie as soon as it is found.
+async function loadUpcoming(force) {
+  const zip = state.settings.zip;
+  state.upcoming = null;
+  state.upcomingLoading = true;
+  state.upcomingStep = null;
+  state.upcomingLive = [];
+  renderUpcomingOnly();
+  let res = null;
+  try {
+    res = await scout.getUpcoming(zip, force);
+  } catch {
+    res = null;
+  }
+  if (zip !== state.settings.zip) return;
+  state.upcoming = res;
+  state.upcomingLoading = false;
+  if (state.view === 'home') render();
+}
+
+function upcomingLine() {
+  const p = state.upcomingStep;
+  const pct = p ? ` · ${Math.round((100 * p.step) / p.total)}%` : '';
+  return `Checking which upcoming movies already sell tickets near ${state.settings.zip}${pct}`;
+}
+
+function upcomingMovies() {
+  return (state.upcoming && state.upcoming.movies) || state.upcomingLive || [];
+}
+
+function filteredMovies(list = (state.catalog && state.catalog.movies) || []) {
   const q = state.query.trim().toLowerCase();
-  let out = movies.filter(m => !q || m.title.toLowerCase().includes(q));
+  let out = list.filter(m => !q || m.title.toLowerCase().includes(q));
   if (state.lang !== 'All') out = out.filter(m => m.variants.some(v => v.lang === state.lang));
   if (state.sort === 'az') out = [...out].sort((a, b) => cleanTitle(a.title).localeCompare(cleanTitle(b.title)));
   if (state.sort === 'new') out = [...out].sort((a, b) => String(b.releaseDate).localeCompare(String(a.releaseDate)));
@@ -254,7 +290,7 @@ function filteredMovies() {
 
 function languageCounts() {
   const counts = new Map();
-  for (const m of (state.catalog && state.catalog.movies) || []) {
+  for (const m of [...((state.catalog && state.catalog.movies) || []), ...upcomingMovies()]) {
     for (const l of new Set(m.variants.map(v => v.lang))) counts.set(l, (counts.get(l) || 0) + 1);
   }
   return [...counts.entries()].sort((a, b) => (a[0] === 'English' ? -1 : b[0] === 'English' ? 1 : b[1] - a[1]));
@@ -317,7 +353,7 @@ function renderHome() {
   }
 
   const chips = h('div', { class: 'chips' });
-  const total = ((state.catalog && state.catalog.movies) || []).length;
+  const total = ((state.catalog && state.catalog.movies) || []).length + upcomingMovies().length;
   chips.append(h('button', { class: `chip ${state.lang === 'All' ? 'on' : ''}`, onclick: () => { state.lang = 'All'; render(); } },
     'All', h('span', { class: 'n' }, total)));
   for (const [lang, n] of languageCounts()) {
@@ -335,29 +371,57 @@ function renderGridOnly() {
   if (!host) return;
   host.innerHTML = '';
   const movies = filteredMovies();
-  if (!movies.length) {
+  if (movies.length) {
+    host.append(h('div', { class: 'section-head' }, h('div', { class: 'label' }, `Now playing · ${movies.length}`),
+      upcomingMovies().length || state.upcomingLoading
+        ? h('button', { class: 'link', onclick: () => document.getElementById('upHost')?.scrollIntoView({ behavior: 'smooth' }) }, 'Early tickets ↓')
+        : null));
+    const grid = h('div', { class: 'grid' });
+    for (const m of movies) grid.append(movieCard(m));
+    host.append(grid);
+  } else if (!filteredMovies(upcomingMovies()).length && !state.upcomingLoading) {
     host.append(h('div', { class: 'state' }, h('div', { class: 'big-icon', html: ICON.search }),
       h('h2', {}, 'Nothing matches'), h('p', {}, 'Try another search or language.')));
-    return;
   }
-  const grid = h('div', { class: 'grid' });
-  for (const m of movies) {
+  host.append(h('div', { id: 'upHost', class: movies.length ? 'after' : '' }));
+  renderUpcomingOnly();
+}
+
+function renderUpcomingOnly() {
+  const host = document.getElementById('upHost');
+  if (!host) return;
+  host.innerHTML = '';
+  let list = filteredMovies(upcomingMovies());
+  if (state.sort !== 'az') list = [...list].sort((a, b) => a.firstDate.localeCompare(b.firstDate) || b.theaters - a.theaters);
+  if (!list.length && !state.upcomingLoading) return;
+  host.append(h('div', { class: 'section-head' },
+    h('div', { class: 'label' }, `Tickets on sale early${list.length ? ` · ${list.length}` : ''}`),
+    state.upcomingLoading ? h('span', { class: 'up-progress' }, h('span', { class: 'spinner sm' }), upcomingLine()) : null));
+  if (list.length) {
+    const grid = h('div', { class: 'grid' });
+    for (const m of list) grid.append(movieCard(m));
+    host.append(grid);
+  }
+}
+
+function movieCard(m) {
     const langs = [...new Set(m.variants.map(v => v.lang))];
     const shown = state.lang !== 'All' ? [state.lang, ...langs.filter(l => l !== state.lang)] : langs;
     const card = h('div', { class: 'card', tabindex: 0, onclick: () => openSheet(m), onkeydown: e => { if (e.key === 'Enter') openSheet(m); } },
       (() => {
         const p = posterEl(m);
         p.append(h('span', { class: 'count' }, `${m.theaters} ${m.theaters === 1 ? 'theater' : 'theaters'}`));
+        if (m.upcoming) p.append(h('span', { class: 'opens' }, `From ${fmtDate(m.firstDate, { month: 'short', day: 'numeric' })}`));
         p.append(h('div', { class: 'badges' }, shown.slice(0, 3).map(l =>
           h('span', { class: 'lang-badge', style: `background:${langColor(l)}` }, l)),
         shown.length > 3 ? h('span', { class: 'lang-badge', style: 'background:#111' }, `+${shown.length - 3}`) : null));
         return p;
       })(),
       h('h3', { title: cleanTitle(m.title) }, cleanTitle(m.title)),
-      h('div', { class: 'meta' }, [m.rating, runtime(m.runtime)].filter(Boolean).join(' · ') || ' '));
-    grid.append(card);
-  }
-  host.append(grid);
+      h('div', { class: 'meta' }, m.upcoming
+        ? `Tickets on sale · ${m.daysOnSale} day${m.daysOnSale === 1 ? '' : 's'} near you`
+        : ([m.rating, runtime(m.runtime)].filter(Boolean).join(' · ') || ' ')));
+    return card;
 }
 
 /* ---------- movie sheet ---------- */
@@ -371,6 +435,7 @@ function openSheet(movie) {
   let availFor = null;
   let availError = null;
   let drawCal = () => {};
+  let calOffset = 0;
   let zip = state.settings.zip;
   let step = 'version';
   let found = null;
@@ -393,7 +458,7 @@ function openSheet(movie) {
   });
 
   const facts = [movie.rating, runtime(movie.runtime), (movie.genres || []).slice(0, 2).join(', '),
-    movie.releaseDate ? `Released ${new Date(`${String(movie.releaseDate).slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : '']
+    movie.releaseDate ? `${String(movie.releaseDate).slice(0, 10) > isoDate(new Date()) ? 'Opens' : 'Released'} ${new Date(`${String(movie.releaseDate).slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : '']
     .filter(Boolean);
   const head = () => [
     h('div', { class: 'label', style: 'margin-top:4px' }, `${movie.theaters} theaters near ${state.settings.zip}`),
@@ -441,19 +506,32 @@ function openSheet(movie) {
     if (zip !== availFor) loadDates();
   }
 
-  // Four weeks from this week's Sunday. Days that have passed, and days with no
-  // showtimes of this movie near the zip code, are grayed out.
+  // Four weeks at a time, starting from this week's Sunday; the arrows move by four
+  // weeks. Days that have passed, and days with no showtimes of this movie near
+  // the zip code, are grayed out.
+  function thisSunday() {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() - d.getDay());
+    return isoDate(d);
+  }
+
+  function firstOpenDate() {
+    const today = isoDate(new Date());
+    return avail ? [...avail].filter(d => d >= today).sort()[0] : today;
+  }
+
   function calendar() {
     const today = isoDate(new Date());
-    const sunday = new Date();
-    sunday.setHours(12, 0, 0, 0);
-    sunday.setDate(sunday.getDate() - sunday.getDay());
-    const first = isoDate(sunday);
+    const first = addDays(thisSunday(), 28 * calOffset);
     const cells = Array.from({ length: 28 }, (_, i) => addDays(first, i));
     const last = cells[cells.length - 1];
     const known = !!avail;
     const pickable = cells.filter(d => d >= today && (known ? avail.has(d) : !!availError));
-    const nextWeek = pickable.filter(d => d <= addDays(today, 6));
+    const open = firstOpenDate();
+    const firstWeek = known && open ? [...avail].filter(d => d >= open && d <= addDays(open, 6)) : [];
+    const later = known ? [...avail].filter(d => d > last).length : 0;
+    const lastBlock = known && avail.size ? Math.min(12, Math.floor((new Date(`${[...avail].sort().pop()}T12:00:00`) - new Date(`${thisSunday()}T12:00:00`)) / (28 * 86400000))) : 0;
     const grid = h('div', { class: 'cal-grid' }, ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(w => h('div', { class: 'cal-dow' }, w)));
     for (const d of cells) {
       const past = d < today;
@@ -473,22 +551,28 @@ function openSheet(movie) {
     }
     let note = 'Loading the dates with showtimes…';
     if (availError) note = 'Could not load the dates, so none are grayed out';
-    else if (known) note = `${pickable.length} of the next ${cells.filter(d => d >= today).length} days have showtimes near ${zip}`;
+    else if (known) note = `${pickable.length} day${pickable.length === 1 ? '' : 's'} here with showtimes near ${zip}${later ? ` · ${later} more later` : ''}`;
+    const outside = [...dates].filter(d => d < first || d > last).length;
     return h('div', { class: 'cal' },
       h('div', { class: 'cal-head' },
+        h('button', { class: 'cal-nav', title: 'Previous four weeks', disabled: calOffset === 0, onclick: () => { calOffset -= 1; drawCal(); }, html: ICON.back }),
         h('b', {}, `${fmtDate(first, { month: 'short', day: 'numeric' })} – ${fmtDate(last, { month: 'short', day: 'numeric', year: 'numeric' })}`),
+        h('button', { class: 'cal-nav', title: 'Next four weeks', disabled: calOffset >= Math.max(lastBlock, 0) && !(availError && calOffset < 12), onclick: () => { calOffset += 1; drawCal(); }, html: ICON.arrow }),
         h('span', {}, note)),
       grid,
       h('div', { class: 'cal-tools' },
-        h('span', {}, dates.size ? `${dates.size} date${dates.size > 1 ? 's' : ''} picked: ${datesSummary(dates)}` : 'Pick one or more dates'),
+        h('span', {}, dates.size
+          ? `${dates.size} date${dates.size > 1 ? 's' : ''} picked: ${datesSummary(dates)}${outside ? ` (${outside} outside these weeks)` : ''}`
+          : 'Pick one or more dates'),
         h('span', { class: 'grow' }),
-        h('button', { class: 'link', disabled: !pickable.length, onclick: () => { dates = new Set(nextWeek); drawCal(); } }, 'Next 7 days'),
-        h('button', { class: 'link', disabled: !pickable.length, onclick: () => { dates = new Set(pickable); drawCal(); } }, 'All 4 weeks'),
+        h('button', { class: 'link', disabled: !firstWeek.length, onclick: () => { dates = new Set(firstWeek); drawCal(); } }, 'First 7 days'),
+        h('button', { class: 'link', disabled: !pickable.length, onclick: () => { dates = new Set([...dates, ...pickable]); drawCal(); } }, 'All shown'),
         h('button', { class: 'link', onclick: () => { dates = new Set(); drawCal(); } }, 'Clear')));
   }
 
   // Asks Fandango which dates have showtimes near the zip code. The first time, the
-  // dates with showtimes in the next 7 days are picked.
+  // first 7 days with showtimes are picked, and the calendar opens on the weeks
+  // that hold them (a movie that opens in December opens on December).
   async function loadDates() {
     const z = zip;
     availFor = z;
@@ -506,8 +590,13 @@ function openSheet(movie) {
     const today = isoDate(new Date());
     if (avail) dates = new Set([...dates].filter(d => avail.has(d)));
     if (!dates.size) {
-      const week = Array.from({ length: 7 }, (_, i) => addDays(today, i));
+      const open = firstOpenDate() || today;
+      const week = Array.from({ length: 7 }, (_, i) => addDays(open, i));
       dates = new Set(avail ? week.filter(d => avail.has(d)) : week);
+    }
+    const target = [...dates].sort()[0];
+    if (target) {
+      calOffset = Math.max(0, Math.floor((new Date(`${target}T12:00:00`) - new Date(`${thisSunday()}T12:00:00`)) / (28 * 86400000)));
     }
     drawCal();
   }
@@ -1229,6 +1318,11 @@ setInterval(async () => {
 }, 60 * 1000);
 setInterval(() => scout.checkSaved(), 30 * 60 * 1000);
 scout.onSearchEvent(onSearchEvent);
+scout.onUpcomingProgress(p => {
+  state.upcomingStep = p;
+  if (p.movie && !state.upcomingLive.some(m => m.id === p.movie.id)) state.upcomingLive.push(p.movie);
+  if (state.view === 'home') renderUpcomingOnly();
+});
 scout.onCatalogProgress(p => {
   state.catalogStep = p;
   if (state.view === 'home' && state.catalogLoading) {

@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('scout', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: patch => ipcRenderer.invoke('settings:set', patch),
   getCatalog: (zip, force = false) => ipcRenderer.invoke('catalog:get', { zip, force }),
+  getUpcoming: (zip, force = false) => ipcRenderer.invoke('catalog:upcoming', { zip, force }),
+  onUpcomingProgress: cb => on('upcoming:progress', cb),
   findTheaters: opts => ipcRenderer.invoke('theaters:find', opts),
   movieDates: (movie, zip) => ipcRenderer.invoke('movie:dates', { movie, zip }),
   onTheatersProgress: cb => on('theaters:progress', cb),

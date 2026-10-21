@@ -7,11 +7,21 @@ A Windows desktop app that finds the cheapest adult movie tickets near a zip cod
 3. For the ticked theaters, the app reads the schedule and the ticket price on each theater chain's own website, for every showtime on the picked dates.
 4. It shows the adult price before tax and online fees, with a link to that exact showtime on the theater's site.
 
+## Movies with tickets on sale early
+
+Below "Now playing", the home screen lists movies that open later but already sell tickets near the zip code, under "Tickets on sale early". An example is a December opening whose tickets went on sale in October. The "Early tickets" link at the top of "Now playing" jumps there.
+
+- The app reads Fandango's coming-soon list. For each movie, it asks Fandango which dates have showtimes near the zip code.
+- A movie is listed only if at least one showtime near the zip code can be bought now. The showtime must have a ticket link and must not be marked expired or not yet on sale, and the theater must sell tickets online. A movie with only a page and no showtime you can buy is left out.
+- Each card shows the first date with tickets ("From Dec 17") and the number of days on sale near you.
+- When you open one, the calendar opens on the weeks of its first showtimes, with its first 7 days on sale picked.
+- The list loads after "Now playing" (about a minute, with progress shown) and is kept for 3 hours.
+
 ## Where each price comes from
 
 | Chain | Schedule | Price |
 |---|---|---|
-| Cinemark | `cinemark.com/papi/theaters/{id}/showtimes` | Seat-map page of the showtime: ticket name, price before tax, tax rate |
+| Cinemark | `cinemark.com/papi/theaters/{id}/showtimes` | Seat-map page of the showtime: ticket name, price before tax, tax rate. A D-BOX or XD show that also sells regular seats in the same room gets the regular-seat price. |
 | AMC | Theater showtimes page | Showtime page: price before tax, AMC fee, tax |
 | Regal | `regmovies.com/api/getShowtimes` | `regmovies.com/api/getTicketsForSession`: price with tax and the tax amount. The app subtracts the tax. Members-only tickets are skipped. |
 | Other chains | Fandango | Fandango seat page. This price includes sales tax and is marked in the results. |
@@ -53,6 +63,7 @@ npm start                      # run from source
 npm run selftest -- --zip=90045 --movie="Jailer 2" --lang=Telugu   # one search (closest 6 of the 10), printed to the console
 npm run selftest -- --zip=10001 --movie="Jailer 2" --lang=Telugu --theatersOnly   # only list the 10 closest theaters
 npm run selftest -- --zip=90045 --movie="Jailer 2" --lang=Telugu --recheck   # also checks one showtime per theater again, as saved showtimes are
+npm run selftest -- --zip=90045 --upcoming --movie="Avengers: Doomsday" --days=1 --theaters=10   # list the early-ticket movies, then search one on its first day on sale
 npm run icon                   # redraw build/icon.png and build/icon.ico
 npm run pack                   # build dist/Ticket Scout-win32-x64/Ticket Scout.exe
 npm run install-app            # build, copy to %LOCALAPPDATA%ProgramsTicket Scout, and update the Desktop and Start menu shortcuts (close the app first)

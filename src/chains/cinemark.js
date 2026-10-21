@@ -99,7 +99,11 @@ async function price(w, theater, st) {
     price: Number(p.listPrice ?? p.basePrice),
     taxRate: Number(p.taxRate || 0),
   })).filter(t => Number.isFinite(t.price));
-  let adult = types.find(t => !/child|senior|military|student/i.test(t.name));
+  // A D-BOX or XD show "linked" to a plain one sells both kinds of seat in the
+  // same room, so the cheapest adult ticket is the regular seat.
+  let adult = types
+    .filter(t => !/child|senior|military|student|member|rewards|club|loyalty/i.test(t.name))
+    .sort((a, b) => a.price - b.price)[0];
   if (!adult) {
     const header = html.match(/Tickets \$([\d.]+)<\/h3>/);
     if (!header) return null;
